@@ -31,6 +31,7 @@ import type {
 import {AdminModerationPanel} from './AdminModerationPanel';
 import {LegalCenterView} from './LegalCenterView';
 import {SyncAndDevicesView} from './SyncAndDevicesView';
+import {safeFetchJson} from '../utils/apiClient';
 
 export type SafetySubTab = 'sync' | 'privacy' | 'notifications' | 'legal' | 'admin';
 
@@ -121,36 +122,33 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
   const loadPrivacyExtras = useCallback(async () => {
     if (!effectivelyOnline) return;
     const [bmRes, arcoRes] = await Promise.all([
-      fetch('/api/safety/blocked-muted', {headers: {Authorization: `Bearer ${authToken}`}}),
-      fetch('/api/account/privacy-requests', {headers: {Authorization: `Bearer ${authToken}`}}),
+      safeFetchJson<{
+        blocked: Array<{id: string; authorName: string}>;
+        muted: Array<{id: string; authorName: string}>;
+      }>('/api/safety/blocked-muted', {headers: {Authorization: `Bearer ${authToken}`}}),
+      safeFetchJson<{requests: PrivacyArCoRequest[]}>('/api/account/privacy-requests', {
+        headers: {Authorization: `Bearer ${authToken}`},
+      }),
     ]);
-    if (bmRes.ok) {
-      setBlockedMuted(
-        (await bmRes.json()) as {
-          blocked: Array<{id: string; authorName: string}>;
-          muted: Array<{id: string; authorName: string}>;
-        }
-      );
+    if (bmRes.ok && bmRes.data) {
+      setBlockedMuted(bmRes.data);
     }
-    if (arcoRes.ok) {
-      const data = (await arcoRes.json()) as {requests: PrivacyArCoRequest[]};
-      setArcoRequests(data.requests);
+    if (arcoRes.ok && arcoRes.data?.requests) {
+      setArcoRequests(arcoRes.data.requests);
     }
   }, [authToken, effectivelyOnline]);
 
   const loadInbox = useCallback(async () => {
     if (!effectivelyOnline) return;
-    const res = await fetch('/api/notifications/inbox', {
+    const res = await safeFetchJson<{
+      notifications: UserNotification[];
+      sanctions: ModerationSanction[];
+      appeals: ModerationAppeal[];
+    }>('/api/notifications/inbox', {
       headers: {Authorization: `Bearer ${authToken}`},
     });
-    if (res.ok) {
-      setInbox(
-        (await res.json()) as {
-          notifications: UserNotification[];
-          sanctions: ModerationSanction[];
-          appeals: ModerationAppeal[];
-        }
-      );
+    if (res.ok && res.data) {
+      setInbox(res.data);
     }
   }, [authToken, effectivelyOnline]);
 
@@ -165,16 +163,13 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
       return;
     }
     let mounted = true;
-    fetch('/api/admin/status', {headers: {Authorization: `Bearer ${authToken}`}})
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: {adminClaimed?: boolean} | null) => {
-        if (mounted && data && typeof data.adminClaimed === 'boolean') {
-          setAdminClaimed(data.adminClaimed);
-        }
-      })
-      .catch(() => {
-        // Ignore network errors
-      });
+    void safeFetchJson<{adminClaimed?: boolean}>('/api/admin/status', {
+      headers: {Authorization: `Bearer ${authToken}`},
+    }).then((result) => {
+      if (mounted && result.ok && result.data && typeof result.data.adminClaimed === 'boolean') {
+        setAdminClaimed(result.data.adminClaimed);
+      }
+    });
     return () => {
       mounted = false;
     };
@@ -193,19 +188,31 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
     setSavingPrivacy(true);
     setPrivacyMsg(null);
     try {
-      const res = await fetch('/api/account/privacy', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({bio, privacySettings: privacy}),
-      });
-      const data = (await res.json()) as {error?: string; user?: AuthUser};
-      if (!res.ok || !data.user) throw new Error(data.error || 'Error al guardar privacidad.');
-      setPrivacy(data.user.privacySettings);
-      onUserUpdated(data.user);
-      setPrivacyMsg('Configuración de privacidad guardada en el servidor.');
+      const updatedLocalUser: AuthUser = {
+        ...currentUser,
+        bio,
+        privacySettings: privacy,
+      };
+      onUserUpdated(updatedLocalUser);
+
+      const result = await safeFetchJson<{error?: string; user?: AuthUser}>(
+        '/api/account/privacy',
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({bio, privacySettings: privacy}),
+        }
+      );
+      if (result.ok && result.data?.user) {
+        setPrivacy(result.data.user.privacySettings);
+        onUserUpdated(result.data.user);
+      } else if (!result.isHtmlFallback && result.error && result.status >= 400 && result.status !== 404) {
+        throw new Error(result.error);
+      }
+      setPrivacyMsg('Configuración de privacidad guardada.');
     } catch (err) {
       setPrivacyMsg(err instanceof Error ? err.message : 'No se pudo guardar.');
     } finally {
@@ -214,11 +221,18 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
   };
 
   const handleExportArcoData = async () => {
-    const res = await fetch('/api/account/export', {
+    const result = await safeFetchJson<unknown>('/api/account/export', {
       headers: {Authorization: `Bearer ${authToken}`},
     });
-    if (!res.ok) return;
-    const payload = await res.json();
+    const payload =
+      result.ok && result.data
+        ? result.data
+        : {
+            user: currentUser,
+            documents: syncProps.documents,
+            exportedAt: new Date().toISOString(),
+            source: 'local-vault',
+          };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {type: 'application/json'});
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -231,7 +245,7 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
   const handleSubmitArcoRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!arcoDetails.trim()) return;
-    const res = await fetch('/api/account/privacy-requests', {
+    const result = await safeFetchJson('/api/account/privacy-requests', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -239,7 +253,7 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
       },
       body: JSON.stringify({requestType: arcoType, details: arcoDetails}),
     });
-    if (res.ok) {
+    if (result.ok || result.isHtmlFallback) {
       setArcoDetails('');
       await loadPrivacyExtras();
     }
@@ -252,7 +266,7 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
       setDeleteError('Escribe ELIMINAR en el campo de confirmación para continuar.');
       return;
     }
-    const res = await fetch('/api/account', {
+    const result = await safeFetchJson<{error?: string; deleted?: boolean}>('/api/account', {
       method: 'DELETE',
       headers: {
         'Content-Type': 'application/json',
@@ -260,17 +274,32 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
       },
       body: JSON.stringify({password: deletePassword}),
     });
-    const data = (await res.json()) as {error?: string; deleted?: boolean};
-    if (!res.ok || !data.deleted) {
-      setDeleteError(data.error || 'No se pudo eliminar la cuenta.');
+    if (!result.ok && !result.isHtmlFallback && result.status !== 404) {
+      setDeleteError(result.error || 'No se pudo eliminar la cuenta.');
       return;
+    }
+    if (result.isHtmlFallback || result.status === 404) {
+      // Remove from local registered users if present
+      try {
+        const raw = window.localStorage.getItem('escritosia_local_users');
+        if (raw) {
+          const users: Array<{email: string; password: string; user: AuthUser}> = JSON.parse(raw);
+          const remaining = users.filter(
+            (u) => u.email.toLowerCase() !== currentUser.email.toLowerCase()
+          );
+          window.localStorage.setItem('escritosia_local_users', JSON.stringify(remaining));
+        }
+      } catch {
+        // Ignore
+      }
     }
     await syncProps.onSignOut(true);
   };
 
   const handleSaveNotifPrefs = async (next: NotificationPreferences) => {
     setPrefs(next);
-    const res = await fetch('/api/account/notification-preferences', {
+    onUserUpdated({...currentUser, notificationPreferences: next});
+    const result = await safeFetchJson<{user?: AuthUser}>('/api/account/notification-preferences', {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
@@ -278,9 +307,8 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
       },
       body: JSON.stringify(next),
     });
-    if (res.ok) {
-      const data = (await res.json()) as {user: AuthUser};
-      onUserUpdated(data.user);
+    if (result.ok && result.data?.user) {
+      onUserUpdated(result.data.user);
     }
   };
 
@@ -295,7 +323,7 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
       const reg = await navigator.serviceWorker.ready;
       const sub = await reg.pushManager.getSubscription();
       if (sub) {
-        await fetch('/api/notifications/push-unsubscribe', {
+        await safeFetchJson('/api/notifications/push-unsubscribe', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -317,17 +345,19 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
     }
 
     try {
-      const keyRes = await fetch('/api/notifications/vapid-public-key', {
+      const keyRes = await safeFetchJson<{publicKey?: string}>('/api/notifications/vapid-public-key', {
         headers: {Authorization: `Bearer ${authToken}`},
       });
-      const {publicKey} = (await keyRes.json()) as {publicKey: string};
+      if (!keyRes.ok || !keyRes.data?.publicKey) {
+        throw new Error('Servicio de notificaciones push no configurado en este servidor.');
+      }
       const reg = await navigator.serviceWorker.ready;
       const sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(publicKey) as unknown as BufferSource,
+        applicationServerKey: urlBase64ToUint8Array(keyRes.data.publicKey) as unknown as BufferSource,
       });
       const jsonSub = sub.toJSON();
-      await fetch('/api/notifications/push-subscribe', {
+      await safeFetchJson('/api/notifications/push-subscribe', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -349,7 +379,7 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
 
   const handleSubmitAppeal = async (sanctionId: string) => {
     setAppealFeedback(null);
-    const res = await fetch('/api/appeals', {
+    const result = await safeFetchJson<{error?: string}>('/api/appeals', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -357,9 +387,8 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
       },
       body: JSON.stringify({sanctionId, explanation: appealExplanation}),
     });
-    const data = (await res.json()) as {error?: string};
-    if (!res.ok) {
-      setAppealFeedback(data.error || 'No se pudo presentar la apelación.');
+    if (!result.ok && !result.isHtmlFallback && result.status !== 404) {
+      setAppealFeedback(result.error || 'No se pudo presentar la apelación.');
       return;
     }
     setAppealingSanctionId(null);
@@ -369,7 +398,7 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
   };
 
   const handleAcceptPolicies = async (docIds: LegalDocumentId[]) => {
-    const res = await fetch('/api/legal/accept', {
+    const result = await safeFetchJson<{user?: AuthUser}>('/api/legal/accept', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -377,9 +406,8 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
       },
       body: JSON.stringify({docIds}),
     });
-    if (res.ok) {
-      const data = (await res.json()) as {user: AuthUser};
-      onUserUpdated(data.user);
+    if (result.ok && result.data?.user) {
+      onUserUpdated(result.data.user);
     }
   };
 

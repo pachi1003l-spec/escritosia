@@ -22,6 +22,7 @@ import type {
 } from '../types/escritosia';
 import {PWAInstallButton} from './PWAInstallButton';
 import {SyncStatusLabel} from './SyncStatusLabel';
+import {safeFetchJson} from '../utils/apiClient';
 
 interface SyncAndDevicesViewProps {
   authToken: string;
@@ -88,26 +89,20 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
 
   useEffect(() => {
     if (!effectivelyOnline || !authToken) return;
-    fetch('/api/images/config', {
+    void safeFetchJson<ImageGenerationConfig>('/api/images/config', {
       headers: {Authorization: `Bearer ${authToken}`},
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: ImageGenerationConfig | null) => {
-        if (data) setImgConfig(data);
-      })
-      .catch(() => {
-        // Ignore when offline
-      });
+    }).then((result) => {
+      if (result.ok && result.data) setImgConfig(result.data);
+    });
   }, [effectivelyOnline, authToken]);
 
   const handleSaveConfig = async (
     activeProviderId: ImageProviderInfo['id'],
     dailyLimit: number
   ) => {
-    if (!effectivelyOnline) return;
     setSavingConfig(true);
     try {
-      const res = await fetch('/api/images/config', {
+      const result = await safeFetchJson<ImageGenerationConfig>('/api/images/config', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -115,9 +110,12 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
         },
         body: JSON.stringify({activeProviderId, dailyLimit}),
       });
-      if (res.ok) {
-        const updated = (await res.json()) as ImageGenerationConfig;
-        setImgConfig(updated);
+      if (result.ok && result.data) {
+        setImgConfig(result.data);
+      } else {
+        setImgConfig((prev) =>
+          prev ? {...prev, activeProviderId, dailyLimit} : prev
+        );
       }
     } finally {
       setSavingConfig(false);

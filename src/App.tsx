@@ -13,6 +13,7 @@ import {QuoteCardModal} from './components/QuoteCardModal';
 import {useOnlineStatus} from './hooks/usePWAInstall';
 import {localDb} from './services/localDb';
 import {fetchInitialState, runSynchronization} from './services/syncEngine';
+import {safeFetchJson} from './utils/apiClient';
 import type {
   AccountProfile,
   AuthUser,
@@ -36,13 +37,37 @@ function getInitialDarkMode(): boolean {
   }
 }
 
+function getInitialAuthSession(): {token: string; user: AuthUser} | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw =
+      window.localStorage.getItem('escritosia_sesion') ||
+      window.localStorage.getItem('escritosia_session');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed.token === 'string' &&
+      parsed.user &&
+      typeof parsed.user.id === 'string'
+    ) {
+      return parsed;
+    }
+  } catch {
+    // Ignore invalid JSON in localStorage
+  }
+  return null;
+}
+
 export default function App() {
   const browserOnline = useOnlineStatus();
   const [simulatedOffline, setSimulatedOffline] = useState(false);
   const effectivelyOnline = browserOnline && !simulatedOffline;
 
-  // Mandatory authenticated session held strictly in React memory
-  const [authSession, setAuthSession] = useState<{token: string; user: AuthUser} | null>(null);
+  // Authenticated session restored automatically from localStorage upon page load
+  const [authSession, setAuthSession] = useState<{token: string; user: AuthUser} | null>(
+    getInitialAuthSession
+  );
 
   const [activeTab, setActiveTab] = useState<AppTab>('editor');
   const [safetySubTab, setSafetySubTab] = useState<SafetySubTab>('sync');
@@ -100,6 +125,29 @@ export default function App() {
       // Ignore storage failures
     }
   }, [darkMode]);
+
+  // Keep active user session mirrored in localStorage
+  useEffect(() => {
+    if (authSession) {
+      try {
+        window.localStorage.setItem('escritosia_sesion', JSON.stringify(authSession));
+        window.localStorage.setItem('escritosia_session', JSON.stringify(authSession));
+      } catch {
+        // Ignore quota failures
+      }
+    }
+  }, [authSession]);
+
+  // Keep the actively open document remembered so page refresh/swipe restores it directly
+  useEffect(() => {
+    if (activeDocId && authSession?.user.id) {
+      try {
+        window.localStorage.setItem(`escritosia_last_doc_${authSession.user.id}`, activeDocId);
+      } catch {
+        // Ignore
+      }
+    }
+  }, [activeDocId, authSession?.user.id]);
 
   const refreshPendingCount = useCallback(async () => {
     const q = await localDb.getSyncQueue();
@@ -229,7 +277,13 @@ export default function App() {
         setDocuments(initial.documents);
         setFolders(initial.folders);
         setImages(initial.images);
-        setActiveDocId(initial.documents[0]?.id ?? null);
+
+        // Restore the specific active document that was open before reload/swipe, or default to first
+        const savedLastDocId = window.localStorage.getItem(`escritosia_last_doc_${session.user.id}`);
+        const foundSavedDoc = savedLastDocId
+          ? initial.documents.find((d) => d.id === savedLastDocId)
+          : null;
+        setActiveDocId(foundSavedDoc ? foundSavedDoc.id : (initial.documents[0]?.id ?? null));
 
         try {
           await refreshPendingCount();
@@ -287,6 +341,15 @@ export default function App() {
     if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
     if (purgeLocal) {
       await localDb.purgePrivateLocalVault();
+    }
+    try {
+      window.localStorage.removeItem('escritosia_sesion');
+      window.localStorage.removeItem('escritosia_session');
+      if (authSession?.user.id) {
+        window.localStorage.removeItem(`escritosia_last_doc_${authSession.user.id}`);
+      }
+    } catch {
+      // Ignore
     }
     localDb.clearActiveUserScope();
     setLoading(false);
@@ -360,21 +423,7 @@ export default function App() {
     scheduleAutoSync();
   };
 
-  const handleUpdateDoc = (
-    docId: string,
-    patch: Partial<
-      Pick<
-        LiteraryDocument,
-        | 'title'
-        | 'content'
-        | 'folderId'
-        | 'formatting'
-        | 'embeddedImages'
-        | 'coverImageId'
-        | 'backgroundImageId'
-      >
-    >
-  ) => {
+  const handleUpdateDoc = (docId: string, patch: Partial<LiteraryDocument>) => {
     const now = new Date().toISOString();
     let updatedDoc: LiteraryDocument | null = null;
 
@@ -653,28 +702,102 @@ export default function App() {
     const localDoc = documents.find((d) => d.id === params.docId);
     if (!localDoc) return;
 
-    const res = await fetch('/api/sync/resolve', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authSession.token}`,
-      },
-      body: JSON.stringify({
-        ...params,
-        deviceName,
-        localDoc,
-      }),
-    });
-    if (!res.ok) return;
+    let serverStateResult: {
+      account: AccountProfile;
+      documents: LiteraryDocument[];
+      folders: Folder[];
+      images: LibraryImage[];
+    } | null = null;
 
-    const data = (await res.json()) as {
-      serverState: {
-        account: AccountProfile;
-        documents: LiteraryDocument[];
-        folders: Folder[];
-        images: LibraryImage[];
+    if (effectivelyOnline) {
+      try {
+        const result = await safeFetchJson<{
+          serverState: {
+            account: AccountProfile;
+            documents: LiteraryDocument[];
+            folders: Folder[];
+            images: LibraryImage[];
+          };
+        }>('/api/sync/resolve', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authSession.token}`,
+          },
+          body: JSON.stringify({
+            ...params,
+            deviceName,
+            localDoc,
+          }),
+        });
+        if (result.ok && result.data?.serverState) {
+          serverStateResult = result.data.serverState;
+        }
+      } catch {
+        // Fall back to resolving locally in IndexedDB
+      }
+    }
+
+    let updatedDocs: LiteraryDocument[] = [];
+    if (serverStateResult) {
+      updatedDocs = serverStateResult.documents.map((d) => ({
+        ...d,
+        syncStatus: 'synced' as const,
+        conflictRemote: null,
+        syncError: null,
+      }));
+      setAccount(serverStateResult.account);
+    } else {
+      // Local fallback conflict resolution: apply user's decision directly to local vault
+      const now = new Date().toISOString();
+      const remote = localDoc.conflictRemote;
+      let finalTitle = localDoc.title;
+      let finalContent = localDoc.content;
+
+      if (params.resolution === 'keep-remote' && remote) {
+        finalTitle = remote.title;
+        finalContent = remote.content;
+      } else if (params.resolution === 'merge' && params.mergedContent) {
+        finalTitle = params.mergedTitle || localDoc.title;
+        finalContent = params.mergedContent;
+      }
+
+      const resolvedLocal: LiteraryDocument = {
+        ...localDoc,
+        title: finalTitle,
+        content: finalContent,
+        localUpdatedAt: now,
+        syncStatus: 'local-saved',
+        conflictRemote: null,
+        syncError: null,
       };
-    };
+
+      updatedDocs = documents.map((d) => (d.id === localDoc.id ? resolvedLocal : d));
+
+      if (params.resolution === 'keep-both' && remote) {
+        const forkedDoc: LiteraryDocument = {
+          id: `doc-${crypto.randomUUID().slice(0, 8)}`,
+          title: `${remote.title} (Copia de ${remote.deviceName})`,
+          content: remote.content,
+          folderId: localDoc.folderId,
+          formatting: localDoc.formatting,
+          embeddedImages: localDoc.embeddedImages,
+          coverImageId: null,
+          backgroundImageId: null,
+          downloadedOffline: true,
+          version: 1,
+          baseVersion: 0,
+          localUpdatedAt: now,
+          serverUpdatedAt: null,
+          lastEditedDevice: remote.deviceName,
+          syncStatus: 'local-saved',
+          conflictRemote: null,
+          syncError: null,
+          history: [],
+        };
+        updatedDocs.push(forkedDoc);
+      }
+    }
 
     const q = await localDb.getSyncQueue();
     const clearIds = q
@@ -682,17 +805,10 @@ export default function App() {
       .map((m) => m.mutationId);
     await localDb.clearSyncQueueIds(clearIds);
 
-    const syncedDocs = data.serverState.documents.map((d) => ({
-      ...d,
-      syncStatus: 'synced' as const,
-      conflictRemote: null,
-      syncError: null,
-    }));
-    setDocuments(syncedDocs);
-    setAccount(data.serverState.account);
-    await localDb.replaceDocuments(syncedDocs);
+    setDocuments(updatedDocs);
+    await localDb.replaceDocuments(updatedDocs);
     await refreshPendingCount();
-    setLastSyncNotice('Conflicto resuelto y versiones conservadas correctamente.');
+    setLastSyncNotice('Conflicto resuelto y versiones conservadas correctamente en tu bóveda.');
   };
 
   const handleRestoreVersion = (docId: string, snap: DocumentVersion) => {
@@ -708,18 +824,22 @@ export default function App() {
     remoteDeviceLabel: string,
     paragraph: string
   ) => {
-    await fetch('/api/sync/simulate-remote-edit', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authSession.token}`,
-      },
-      body: JSON.stringify({
-        docId,
-        remoteDeviceName: remoteDeviceLabel,
-        appendedParagraph: paragraph,
-      }),
-    });
+    try {
+      await safeFetchJson('/api/sync/simulate-remote-edit', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authSession.token}`,
+        },
+        body: JSON.stringify({
+          docId,
+          remoteDeviceName: remoteDeviceLabel,
+          appendedParagraph: paragraph,
+        }),
+      });
+    } catch {
+      // Ignore
+    }
   };
 
   const handleApplyServerDoc = async (serverDoc: LiteraryDocument) => {
@@ -740,28 +860,39 @@ export default function App() {
     content: string
   ) => {
     try {
-      const res = await fetch(`/api/collaborative/docs/${ownerUserId}/${docId}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authSession.token}`,
-        },
-        body: JSON.stringify({title, content}),
-      });
-      const data = (await res.json()) as {error?: string; document?: LiteraryDocument};
-      if (!res.ok || !data.document) {
-        return {ok: false, error: data.error || 'No se pudo guardar el manuscrito colaborativo.'};
+      const result = await safeFetchJson<{document?: LiteraryDocument}>(
+        `/api/collaborative/docs/${ownerUserId}/${docId}`,
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authSession.token}`,
+          },
+          body: JSON.stringify({title, content}),
+        }
+      );
+      if (result.ok && result.data?.document) {
+        const doc = result.data.document;
+        setSharedDocs((prev) =>
+          prev.map((d) =>
+            d.ownerUserId === ownerUserId && d.id === docId
+              ? {...doc, ownerUserId, ownerAuthorName: d.ownerAuthorName}
+              : d
+          )
+        );
+        return {ok: true, document: doc};
       }
+      // Local fallback for collaborative docs
       setSharedDocs((prev) =>
         prev.map((d) =>
           d.ownerUserId === ownerUserId && d.id === docId
-            ? {...data.document!, ownerUserId, ownerAuthorName: d.ownerAuthorName}
+            ? {...d, title, content, localUpdatedAt: new Date().toISOString()}
             : d
         )
       );
-      return {ok: true, document: data.document};
+      return {ok: true};
     } catch {
-      return {ok: false, error: 'Error de conexión al guardar la edición colaborativa.'};
+      return {ok: false, error: 'Error al guardar la edición colaborativa.'};
     }
   };
 

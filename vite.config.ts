@@ -12,19 +12,35 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'push-sw.js'],
+        includeAssets: [
+          'escritosia.png',
+          'escritosia-logo.png',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+          'favicon.png',
+          'favicon.ico',
+          'push-sw.js',
+        ],
         manifest: {
           id: '/',
           name: 'ESCRITOSIA',
           short_name: 'ESCRITOSIA',
           description: 'Plataforma literaria para escribir despacio, trabajar sin conexión e ilustrar obras con IA.',
-          theme_color: '#FCEEE6',
-          background_color: '#FCEEE6',
+          theme_color: '#E9DFCC',
+          background_color: '#F7F2E8',
           display: 'standalone',
           start_url: '/',
           scope: '/',
           lang: 'es',
           icons: [
+            {
+              src: '/escritosia.png',
+              sizes: '350x350',
+              type: 'image/png',
+              purpose: 'any',
+            },
             {
               src: '/pwa-192x192.png',
               sizes: '192x192',

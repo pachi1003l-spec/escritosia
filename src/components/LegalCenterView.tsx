@@ -68,7 +68,10 @@ export const LegalCenterView: React.FC<LegalCenterViewProps> = ({
   useEffect(() => {
     let active = true;
     fetch('/api/legal/documents')
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => {
+        const ct = r.headers.get('content-type') || '';
+        return r.ok && ct.includes('application/json') ? r.json() : null;
+      })
       .then((data: {documents?: LegalDocumentRecord[]} | null) => {
         if (active && data?.documents) {
           setDocuments(data.documents);

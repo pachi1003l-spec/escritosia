@@ -266,7 +266,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         user.role = 'admin';
       }
 
-      onAuthenticated({token, user});
+      const session = {token, user};
+      try {
+        window.localStorage.setItem('escritosia_sesion', JSON.stringify(session));
+        window.localStorage.setItem('escritosia_session', JSON.stringify(session));
+      } catch {
+        // Ignore storage errors
+      }
+
+      onAuthenticated(session);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Error de autenticación.');
     } finally {

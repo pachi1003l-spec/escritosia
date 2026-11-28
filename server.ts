@@ -92,6 +92,8 @@ const PORT = 3000;
 const app = express();
 
 app.use(express.json({limit: '12mb'}));
+app.use(express.static(path.resolve(process.cwd(), 'public')));
+
 
 // Anti-abuse sliding-window rate limiter
 const rateBuckets = new Map<string, number[]>();

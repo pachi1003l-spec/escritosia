@@ -27,6 +27,7 @@ import type {
   SanctionLevel,
   UserRole,
 } from '../types/escritosia';
+import {safeFetchJson} from '../utils/apiClient';
 
 interface AdminModerationPanelProps {
   authToken: string;
@@ -107,13 +108,14 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
   const isAdmin = currentUser.role === 'admin';
 
   const loadBootstrap = useCallback(async () => {
-    const res = await fetch('/api/admin/status', {
-      headers: {Authorization: `Bearer ${authToken}`},
-    });
-    if (res.ok) {
-      setBootstrapStatus(
-        (await res.json()) as {adminClaimed: boolean; requiresEnvPasscode: boolean}
-      );
+    const result = await safeFetchJson<{adminClaimed: boolean; requiresEnvPasscode: boolean}>(
+      '/api/admin/status',
+      {
+        headers: {Authorization: `Bearer ${authToken}`},
+      }
+    );
+    if (result.ok && result.data) {
+      setBootstrapStatus(result.data);
     }
   }, [authToken]);
 
@@ -121,11 +123,11 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
     if (!isAdmin) return;
     setLoading(true);
     try {
-      const res = await fetch('/api/admin/reports-sanctions', {
+      const result = await safeFetchJson<DashboardPayload>('/api/admin/reports-sanctions', {
         headers: {Authorization: `Bearer ${authToken}`},
       });
-      if (res.ok) {
-        setDashboard((await res.json()) as DashboardPayload);
+      if (result.ok && result.data) {
+        setDashboard(result.data);
       }
     } finally {
       setLoading(false);
@@ -186,27 +188,29 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
   const handleClaimAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     setClaimMsg(null);
-    const res = await fetch('/api/admin/claim', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
-      },
-      body: JSON.stringify({passcode: claimPasscode}),
-    });
-    const data = (await res.json()) as {error?: string; user?: AuthUser; token?: string};
-    if (!res.ok || !data.user) {
-      setClaimMsg(data.error || 'No se pudo activar la administración.');
+    const result = await safeFetchJson<{error?: string; user?: AuthUser; token?: string}>(
+      '/api/admin/claim',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({passcode: claimPasscode}),
+      }
+    );
+    if (!result.ok || !result.data?.user) {
+      setClaimMsg(result.error || 'No se pudo activar la administración.');
       return;
     }
-    onUserUpdated(data.user, data.token);
+    onUserUpdated(result.data.user, result.data.token);
     setClaimPasscode('');
     void loadBootstrap();
   };
 
   const runModerationAction = async (payload: Record<string, unknown>) => {
     setActionFeedback(null);
-    const res = await fetch('/api/moderation/action', {
+    const result = await safeFetchJson<{error?: string}>('/api/moderation/action', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -214,9 +218,8 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
       },
       body: JSON.stringify(payload),
     });
-    const data = (await res.json()) as {error?: string};
-    if (!res.ok) {
-      setActionFeedback(data.error || 'No se pudo completar la acción.');
+    if (!result.ok) {
+      setActionFeedback(result.error || 'No se pudo completar la acción.');
       return false;
     }
     setActionFeedback('Acción registrada en el historial de auditoría.');
@@ -230,7 +233,7 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
     resolutionNote: string
   ) => {
     setActionFeedback(null);
-    const res = await fetch(`/api/moderation/appeals/${appealId}`, {
+    const result = await safeFetchJson<{error?: string}>(`/api/moderation/appeals/${appealId}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -238,9 +241,8 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
       },
       body: JSON.stringify({decision, resolutionNote}),
     });
-    const data = (await res.json()) as {error?: string};
-    if (!res.ok) {
-      setActionFeedback(data.error || 'No se pudo resolver la apelación.');
+    if (!result.ok) {
+      setActionFeedback(result.error || 'No se pudo resolver la apelación.');
       return;
     }
     setActionFeedback(`Apelación actualizada a «${decision}» y usuario notificado.`);
@@ -249,19 +251,21 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
 
   const handleRevokeSanction = async (sanctionId: string) => {
     setActionFeedback(null);
-    const res = await fetch(`/api/admin/sanctions/${sanctionId}/revoke`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
-      },
-      body: JSON.stringify({
-        resolutionNote: 'Sanción revocada manualmente desde el panel de Administración.',
-      }),
-    });
-    const data = (await res.json()) as {error?: string};
-    if (!res.ok) {
-      setActionFeedback(data.error || 'No se pudo revocar la sanción.');
+    const result = await safeFetchJson<{error?: string}>(
+      `/api/admin/sanctions/${sanctionId}/revoke`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          resolutionNote: 'Sanción revocada manualmente desde el panel de Administración.',
+        }),
+      }
+    );
+    if (!result.ok) {
+      setActionFeedback(result.error || 'No se pudo revocar la sanción.');
       return;
     }
     setActionFeedback('Sanción revocada, permisos/contenidos restaurados y usuario notificado.');
@@ -270,7 +274,7 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
 
   const handleUpdateSanction = async (sanctionId: string) => {
     setActionFeedback(null);
-    const res = await fetch(`/api/admin/sanctions/${sanctionId}`, {
+    const result = await safeFetchJson<{error?: string}>(`/api/admin/sanctions/${sanctionId}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
@@ -284,9 +288,8 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
         correctionGuidance: guidanceText,
       }),
     });
-    const data = (await res.json()) as {error?: string};
-    if (!res.ok) {
-      setActionFeedback(data.error || 'No se pudo actualizar la sanción.');
+    if (!result.ok) {
+      setActionFeedback(result.error || 'No se pudo actualizar la sanción.');
       return false;
     }
     setActionFeedback('Sanción actualizada en el historial y usuario notificado.');

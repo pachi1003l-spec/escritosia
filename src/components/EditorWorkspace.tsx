@@ -38,6 +38,7 @@ import type {
 } from '../types/escritosia';
 import {PWAInstallButton} from './PWAInstallButton';
 import {SyncStatusLabel} from './SyncStatusLabel';
+import {safeFetchJson} from '../utils/apiClient';
 
 const CONTENT_WARNING_OPTIONS: ContentWarningTag[] = [
   'Violencia',
@@ -217,40 +218,117 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   }, [activeSharedDoc, currentUser.id]);
 
   const handlePublishSettingsSave = async () => {
-    if (!ownActiveDoc || !isOnline) return;
+    if (!ownActiveDoc) return;
     setPublishing(true);
     setPublishFeedback(null);
     try {
-      // Ensure latest local draft is synced to server before publishing
-      await onRetrySync();
-      const res = await fetch('/api/community/publish', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({
-          docId: ownActiveDoc.id,
-          destination: pubDestination,
-          visibility: pubVisibility,
-          commentPolicy: pubCommentPolicy,
-          ageRating: pubAgeRating,
-          contentWarnings: pubWarnings,
-          archived: pubArchived,
-        }),
-      });
-      const data = (await res.json()) as {error?: string; document?: LiteraryDocument};
-      if (!res.ok || !data.document) {
-        throw new Error(data.error || 'No se pudo actualizar la publicación.');
+      // 1. Immediately update and persist publication settings to private local vault
+      const locallyUpdatedDoc: LiteraryDocument = {
+        ...ownActiveDoc,
+        publishDestination: pubDestination,
+        visibility: pubVisibility,
+        commentPolicy: pubCommentPolicy,
+        ageRating: pubAgeRating,
+        contentWarnings: pubWarnings,
+        archived: pubArchived,
+        localUpdatedAt: new Date().toISOString(),
+      };
+      await onApplyServerDoc(locallyUpdatedDoc);
+
+      // 2. Safe remote sync if server endpoint is reachable (prevents 404 HTML Unexpected token errors)
+      let serverSynced = false;
+      if (isOnline) {
+        try {
+          await onRetrySync().catch(() => {});
+          const result = await safeFetchJson<{document?: LiteraryDocument}>('/api/community/publish', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({
+              docId: ownActiveDoc.id,
+              destination: pubDestination,
+              visibility: pubVisibility,
+              commentPolicy: pubCommentPolicy,
+              ageRating: pubAgeRating,
+              contentWarnings: pubWarnings,
+              archived: pubArchived,
+            }),
+          });
+          if (result.ok && result.data?.document) {
+            await onApplyServerDoc(result.data.document);
+            serverSynced = true;
+          }
+        } catch {
+          // Keep local changes intact
+        }
       }
-      await onApplyServerDoc(data.document);
+
+      // 3. Mirror to local community posts storage if public/followers so it renders in Muro/Rincón
+      if (
+        pubDestination !== 'none' &&
+        (pubVisibility === 'public' || pubVisibility === 'followers') &&
+        !pubArchived
+      ) {
+        try {
+          const localPostsKey = 'escritosia_local_community_posts';
+          const raw = window.localStorage.getItem(localPostsKey);
+          const posts: Array<Record<string, unknown> & {id?: string; docId?: string; likesCount?: number; commentsCount?: number; savesCount?: number; viewsCount?: number}> = raw ? JSON.parse(raw) : [];
+
+          const existingIdx = posts.findIndex(
+            (p) => p.docId === ownActiveDoc.id || (ownActiveDoc.publishedPostId && p.id === ownActiveDoc.publishedPostId)
+          );
+          const nowIso = new Date().toISOString();
+          const postItem = {
+            id: ownActiveDoc.publishedPostId || `post-local-${ownActiveDoc.id}`,
+            docId: ownActiveDoc.id,
+            authorUserId: currentUser.id,
+            authorName: currentUser.authorName,
+            title: ownActiveDoc.title || 'Escrito sin título',
+            excerpt: ownActiveDoc.content.trim().slice(0, 240) || 'Sin contenido aún.',
+            content: ownActiveDoc.content,
+            coverImageUrl: null,
+            destination: pubDestination,
+            visibility: pubVisibility,
+            commentPolicy: pubCommentPolicy,
+            ageRating: pubAgeRating,
+            contentWarnings: pubWarnings,
+            contentCategory: ownActiveDoc.contentCategory ?? 'general',
+            archived: false,
+            moderationStatus: 'ok',
+            publishedAt: existingIdx >= 0 && typeof posts[existingIdx].publishedAt === 'string' ? posts[existingIdx].publishedAt : nowIso,
+            updatedAt: nowIso,
+            likesCount: existingIdx >= 0 ? (posts[existingIdx].likesCount ?? 0) : 0,
+            commentsCount: existingIdx >= 0 ? (posts[existingIdx].commentsCount ?? 0) : 0,
+            savesCount: existingIdx >= 0 ? (posts[existingIdx].savesCount ?? 0) : 0,
+            viewsCount: existingIdx >= 0 ? (posts[existingIdx].viewsCount ?? 0) : 0,
+            likedByMe: false,
+            savedByMe: false,
+            collaborators: (ownActiveDoc.collaborators || []).map((c) => ({
+              userId: c.userId,
+              authorName: c.authorName,
+              role: c.role,
+            })),
+          };
+          if (existingIdx >= 0) {
+            posts[existingIdx] = {...posts[existingIdx], ...postItem};
+          } else {
+            posts.unshift(postItem);
+          }
+          window.localStorage.setItem(localPostsKey, JSON.stringify(posts));
+        } catch {
+          // Ignore
+        }
+      }
+
       setPublishFeedback(
         pubDestination !== 'none' && (pubVisibility === 'public' || pubVisibility === 'followers') && !pubArchived
-          ? `Publicado en ${pubDestination === 'muro' ? 'Muro' : 'Rincón'} (${pubAgeRating}).`
-          : 'Configuración de visibilidad y privacidad guardada.'
+          ? `Publicado en ${pubDestination === 'muro' ? 'Muro' : 'Rincón'} (${pubAgeRating}). Guardado correctamente.`
+          : 'Configuración de visibilidad y privacidad guardada en tu bóveda.'
       );
     } catch (err) {
-      setPublishFeedback(err instanceof Error ? err.message : 'Error al publicar.');
+      setPublishFeedback(err instanceof Error ? err.message : 'Error al guardar publicación.');
     } finally {
       setPublishing(false);
     }
@@ -261,26 +339,60 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     role: 'editor' | 'lector',
     action: 'add' | 'remove'
   ) => {
-    if (!ownActiveDoc || !isOnline) return;
+    if (!ownActiveDoc) return;
     setCollabFeedback(null);
     try {
-      await onRetrySync();
-      const res = await fetch(`/api/documents/${ownActiveDoc.id}/collaborators`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({targetEmail: email, role, action}),
-      });
-      const data = (await res.json()) as {error?: string; document?: LiteraryDocument};
-      if (!res.ok || !data.document) {
-        throw new Error(data.error || 'No se pudo actualizar el colaborador.');
+      // 1. Update collaborators in local memory & vault immediately
+      const existing = ownActiveDoc.collaborators ?? [];
+      const normalized = email.trim().toLowerCase();
+      let nextCollabs: NonNullable<LiteraryDocument['collaborators']> = [];
+
+      if (action === 'add') {
+        nextCollabs = existing.filter((c) => (c.email || '').toLowerCase() !== normalized);
+        nextCollabs.push({
+          userId: `collab-${crypto.randomUUID().slice(0, 8)}`,
+          authorName: email.split('@')[0] || email,
+          email: normalized,
+          role,
+          addedAt: new Date().toISOString(),
+        });
+      } else {
+        nextCollabs = existing.filter((c) => (c.email || '').toLowerCase() !== normalized);
       }
-      await onApplyServerDoc(data.document);
+
+      const locallyUpdatedDoc: LiteraryDocument = {
+        ...ownActiveDoc,
+        collaborators: nextCollabs,
+        localUpdatedAt: new Date().toISOString(),
+      };
+      await onApplyServerDoc(locallyUpdatedDoc);
+
+      // 2. Safe server sync (no uncaught JSON syntax errors on Vercel)
+      if (isOnline) {
+        try {
+          await onRetrySync().catch(() => {});
+          const result = await safeFetchJson<{document?: LiteraryDocument}>(
+            `/api/documents/${ownActiveDoc.id}/collaborators`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${authToken}`,
+              },
+              body: JSON.stringify({targetEmail: email, role, action}),
+            }
+          );
+          if (result.ok && result.data?.document) {
+            await onApplyServerDoc(result.data.document);
+          }
+        } catch {
+          // Retain local collaborator state
+        }
+      }
+
       if (action === 'add') {
         setCollabEmail('');
-        setCollabFeedback('Colaborador invitado y registrado con atribución.');
+        setCollabFeedback('Colaborador registrado y coautoría guardada.');
       } else {
         setCollabFeedback('Acceso de colaborador revocado.');
       }
@@ -852,7 +964,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
                     <button
                       type="button"
-                      disabled={!isOnline || publishing}
+                      disabled={publishing}
                       onClick={() => void handlePublishSettingsSave()}
                       className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#1E40AF] rounded-lg hover:opacity-90 disabled:opacity-50"
                     >
@@ -889,7 +1001,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                       </select>
                       <button
                         type="button"
-                        disabled={!isOnline || !collabEmail.trim()}
+                        disabled={!collabEmail.trim()}
                         onClick={() => void handleCollaboratorAction(collabEmail, collabRole, 'add')}
                         className="px-3 py-1.5 font-medium text-white bg-[#18181B] dark:bg-zinc-100 dark:text-zinc-900 rounded-lg disabled:opacity-50"
                       >

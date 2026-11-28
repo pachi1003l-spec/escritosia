@@ -22,6 +22,7 @@ import type {
   LibraryImage,
   LiteraryDocument,
 } from '../types/escritosia';
+import {safeFetchJson} from '../utils/apiClient';
 
 interface AIImageStudioModalProps {
   authToken: string;
@@ -91,16 +92,11 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
 
   useEffect(() => {
     if (!isOnline || !authToken) return;
-    fetch('/api/images/config', {
+    void safeFetchJson<ImageGenerationConfig>('/api/images/config', {
       headers: {Authorization: `Bearer ${authToken}`},
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: ImageGenerationConfig | null) => {
-        if (data) setConfig(data);
-      })
-      .catch(() => {
-        // Ignore when unreachable
-      });
+    }).then((result) => {
+      if (result.ok && result.data) setConfig(result.data);
+    });
   }, [isOnline, authToken]);
 
   const activeProvider = config?.providers.find((p) => p.id === config.activeProviderId);
@@ -128,7 +124,13 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
     setActionFeedback(null);
 
     try {
-      const res = await fetch('/api/images/generate', {
+      const result = await safeFetchJson<{
+        error?: string;
+        imageUrl?: string;
+        providerLabel?: string;
+        usedToday?: number;
+        dailyLimit?: number;
+      }>('/api/images/generate', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -143,16 +145,11 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
         }),
       });
 
-      const data = (await res.json()) as {
-        error?: string;
-        imageUrl?: string;
-        providerLabel?: string;
-        usedToday?: number;
-        dailyLimit?: number;
-      };
-
-      if (!res.ok || !data.imageUrl) {
-        throw new Error(data.error ?? 'No se pudo completar la generación de imagen.');
+      const data = result.data;
+      if (!result.ok || !data?.imageUrl) {
+        throw new Error(
+          result.error ?? data?.error ?? 'No se pudo completar la generación de imagen.'
+        );
       }
 
       if (typeof data.usedToday === 'number' && typeof data.dailyLimit === 'number') {

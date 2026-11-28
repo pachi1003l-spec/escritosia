@@ -31,6 +31,7 @@ import type {
   ReportTargetType,
 } from '../types/escritosia';
 import {ReportModal} from './ReportModal';
+import {safeFetchJson} from '../utils/apiClient';
 
 interface CommunityHubViewProps {
   authToken: string;
@@ -82,35 +83,69 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
   } | null>(null);
 
   const loadFeed = useCallback(async () => {
-    if (!isOnline || section === 'stats') return;
+    if (section === 'stats') return;
     setLoading(true);
     try {
       const qs = new URLSearchParams({
         section: section === 'saved' ? 'saved' : section,
         q: searchQuery.trim(),
       });
-      const res = await fetch(`/api/community/feed?${qs.toString()}`, {
-        headers: {Authorization: `Bearer ${authToken}`},
-      });
-      if (res.ok) {
-        const data = (await res.json()) as {posts: CommunityPost[]};
-        setPosts(data.posts);
+
+      const result = await safeFetchJson<{posts?: CommunityPost[]}>(
+        `/api/community/feed?${qs.toString()}`,
+        {
+          headers: {Authorization: `Bearer ${authToken}`},
+        }
+      );
+
+      if (result.ok && Array.isArray(result.data?.posts)) {
+        setPosts(result.data.posts);
+        try {
+          window.localStorage.setItem(
+            'escritosia_local_community_posts',
+            JSON.stringify(result.data.posts)
+          );
+        } catch {
+          // Ignore
+        }
+      } else {
+        // Fallback to local community posts storage if offline or 404 on Vercel
+        try {
+          const raw = window.localStorage.getItem('escritosia_local_community_posts');
+          if (raw) {
+            let localPosts: CommunityPost[] = JSON.parse(raw);
+            if (section === 'saved') {
+              localPosts = localPosts.filter((p) => p.savedByMe);
+            } else if (section === 'muro') {
+              localPosts = localPosts.filter((p) => p.destination === 'muro');
+            } else if (section === 'rincon') {
+              localPosts = localPosts.filter((p) => p.destination === 'rincon');
+            }
+            if (searchQuery.trim()) {
+              const q = searchQuery.trim().toLowerCase();
+              localPosts = localPosts.filter(
+                (p) => p.title.toLowerCase().includes(q) || p.authorName.toLowerCase().includes(q)
+              );
+            }
+            setPosts(localPosts);
+          }
+        } catch {
+          // Ignore
+        }
       }
     } finally {
       setLoading(false);
     }
-  }, [authToken, isOnline, section, searchQuery]);
+  }, [authToken, section, searchQuery]);
 
   const loadStats = useCallback(async () => {
-    if (!isOnline) return;
-    const res = await fetch('/api/community/stats', {
+    const result = await safeFetchJson<{stats?: AuthorStats}>('/api/community/stats', {
       headers: {Authorization: `Bearer ${authToken}`},
     });
-    if (res.ok) {
-      const data = (await res.json()) as {stats: AuthorStats};
-      setStats(data.stats);
+    if (result.ok && result.data?.stats) {
+      setStats(result.data.stats);
     }
-  }, [authToken, isOnline]);
+  }, [authToken]);
 
   useEffect(() => {
     if (section === 'stats') void loadStats();
@@ -121,66 +156,129 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     setSelectedPost(post);
     setCommentError(null);
     if (!isOnline || post.ageRestrictedForViewer) return;
-    const res = await fetch(`/api/community/posts/${post.id}`, {
-      headers: {Authorization: `Bearer ${authToken}`},
-    });
-    if (res.ok) {
-      const data = (await res.json()) as {post: CommunityPost; comments: CommunityComment[]};
-      setSelectedPost(data.post);
-      setComments(data.comments);
-      setPosts((prev) => prev.map((p) => (p.id === data.post.id ? data.post : p)));
+    const result = await safeFetchJson<{post?: CommunityPost; comments?: CommunityComment[]}>(
+      `/api/community/posts/${post.id}`,
+      {
+        headers: {Authorization: `Bearer ${authToken}`},
+      }
+    );
+    if (result.ok && result.data?.post) {
+      setSelectedPost(result.data.post);
+      if (Array.isArray(result.data.comments)) {
+        setComments(result.data.comments);
+      }
+      setPosts((prev) => prev.map((p) => (p.id === result.data!.post!.id ? result.data!.post! : p)));
     }
   };
 
   const handleToggleLike = async (postId: string) => {
-    if (!isOnline) return;
-    const res = await fetch(`/api/community/posts/${postId}/like`, {
+    // Optimistic toggle locally first
+    setPosts((prev) =>
+      prev.map((p) =>
+        p.id === postId
+          ? {
+              ...p,
+              likedByMe: !p.likedByMe,
+              likesCount: p.likedByMe ? Math.max(0, p.likesCount - 1) : p.likesCount + 1,
+            }
+          : p
+      )
+    );
+    setSelectedPost((prev) =>
+      prev && prev.id === postId
+        ? {
+            ...prev,
+            likedByMe: !prev.likedByMe,
+            likesCount: prev.likedByMe ? Math.max(0, prev.likesCount - 1) : prev.likesCount + 1,
+          }
+        : prev
+    );
+
+    const result = await safeFetchJson<{post?: CommunityPost}>(`/api/community/posts/${postId}/like`, {
       method: 'POST',
       headers: {Authorization: `Bearer ${authToken}`},
     });
-    if (res.ok) {
-      const data = (await res.json()) as {post: CommunityPost};
-      setPosts((prev) => prev.map((p) => (p.id === postId ? data.post : p)));
-      if (selectedPost?.id === postId) setSelectedPost(data.post);
+    if (result.ok && result.data?.post) {
+      const serverPost = result.data.post;
+      setPosts((prev) => prev.map((p) => (p.id === postId ? serverPost : p)));
+      if (selectedPost?.id === postId) setSelectedPost(serverPost);
     }
   };
 
   const handleToggleSave = async (postId: string) => {
-    if (!isOnline) return;
-    const res = await fetch(`/api/community/posts/${postId}/save`, {
+    // Optimistic toggle locally first
+    setPosts((prev) =>
+      prev.map((p) =>
+        p.id === postId
+          ? {
+              ...p,
+              savedByMe: !p.savedByMe,
+              savesCount: p.savedByMe ? Math.max(0, p.savesCount - 1) : p.savesCount + 1,
+            }
+          : p
+      )
+    );
+    setSelectedPost((prev) =>
+      prev && prev.id === postId
+        ? {
+            ...prev,
+            savedByMe: !prev.savedByMe,
+            savesCount: prev.savedByMe ? Math.max(0, prev.savesCount - 1) : prev.savesCount + 1,
+          }
+        : prev
+    );
+
+    const result = await safeFetchJson<{post?: CommunityPost}>(`/api/community/posts/${postId}/save`, {
       method: 'POST',
       headers: {Authorization: `Bearer ${authToken}`},
     });
-    if (res.ok) {
-      const data = (await res.json()) as {post: CommunityPost};
-      setPosts((prev) => prev.map((p) => (p.id === postId ? data.post : p)));
-      if (selectedPost?.id === postId) setSelectedPost(data.post);
+    if (result.ok && result.data?.post) {
+      const serverPost = result.data.post;
+      setPosts((prev) => prev.map((p) => (p.id === postId ? serverPost : p)));
+      if (selectedPost?.id === postId) setSelectedPost(serverPost);
     }
   };
 
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedPost || !isOnline || !commentText.trim()) return;
+    if (!selectedPost || !commentText.trim()) return;
     setCommentError(null);
     setPostingComment(true);
     try {
-      const res = await fetch(`/api/community/posts/${selectedPost.id}/comments`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({content: commentText}),
-      });
-      const data = (await res.json()) as {error?: string; comment?: CommunityComment};
-      if (!res.ok || !data.comment) throw new Error(data.error || 'No se pudo comentar.');
-      setComments((prev) => [...prev, data.comment!]);
+      const newLocalComment: CommunityComment = {
+        id: `com-local-${Date.now()}`,
+        postId: selectedPost.id,
+        authorUserId: currentUser.id,
+        authorName: currentUser.authorName,
+        content: commentText.trim(),
+        createdAt: new Date().toISOString(),
+        moderationStatus: 'ok',
+      };
+
+      setComments((prev) => [...prev, newLocalComment]);
       setCommentText('');
       setPosts((prev) =>
         prev.map((p) =>
           p.id === selectedPost.id ? {...p, commentsCount: p.commentsCount + 1} : p
         )
       );
+
+      const result = await safeFetchJson<{comment?: CommunityComment}>(
+        `/api/community/posts/${selectedPost.id}/comments`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({content: newLocalComment.content}),
+        }
+      );
+      if (result.ok && result.data?.comment) {
+        setComments((prev) =>
+          prev.map((c) => (c.id === newLocalComment.id ? result.data!.comment! : c))
+        );
+      }
     } catch (err) {
       setCommentError(err instanceof Error ? err.message : 'Error al comentar.');
     } finally {
@@ -189,29 +287,33 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
   };
 
   const openAuthorProfile = async (userId: string) => {
-    if (!isOnline) return;
-    const res = await fetch(`/api/community/profiles/${userId}`, {
-      headers: {Authorization: `Bearer ${authToken}`},
-    });
-    if (res.ok) {
-      const data = (await res.json()) as {profile: PublicAuthorProfile};
-      setProfileModal(data.profile);
+    const result = await safeFetchJson<{profile?: PublicAuthorProfile}>(
+      `/api/community/profiles/${userId}`,
+      {
+        headers: {Authorization: `Bearer ${authToken}`},
+      }
+    );
+    if (result.ok && result.data?.profile) {
+      setProfileModal(result.data.profile);
     }
   };
 
   const handleFollowToggle = async (targetUserId: string) => {
-    const res = await fetch(`/api/community/follow/${targetUserId}`, {
-      method: 'POST',
-      headers: {Authorization: `Bearer ${authToken}`},
-    });
-    if (res.ok) {
-      const data = (await res.json()) as {isFollowing: boolean};
+    const result = await safeFetchJson<{isFollowing?: boolean}>(
+      `/api/community/follow/${targetUserId}`,
+      {
+        method: 'POST',
+        headers: {Authorization: `Bearer ${authToken}`},
+      }
+    );
+    if (result.ok && typeof result.data?.isFollowing === 'boolean') {
+      const isFollowing = result.data.isFollowing;
       setProfileModal((prev) =>
         prev
           ? {
               ...prev,
-              isFollowing: data.isFollowing,
-              followersCount: prev.followersCount + (data.isFollowing ? 1 : -1),
+              isFollowing,
+              followersCount: prev.followersCount + (isFollowing ? 1 : -1),
             }
           : null
       );
@@ -225,7 +327,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
   ) => {
     const endpoint = kind === 'block' ? '/api/safety/block' : '/api/safety/mute';
     const body = kind === 'block' ? {targetUserId, block: enable} : {targetUserId, mute: enable};
-    const res = await fetch(endpoint, {
+    await safeFetchJson(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -233,20 +335,18 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
       },
       body: JSON.stringify(body),
     });
-    if (res.ok) {
-      setProfileModal((prev) =>
-        prev
-          ? {
-              ...prev,
-              isBlocked: kind === 'block' ? enable : prev.isBlocked,
-              isMuted: kind === 'mute' ? enable : prev.isMuted,
-            }
-          : null
-      );
-      if (enable) {
-        setSelectedPost(null);
-        void loadFeed();
-      }
+    setProfileModal((prev) =>
+      prev
+        ? {
+            ...prev,
+            isBlocked: kind === 'block' ? enable : prev.isBlocked,
+            isMuted: kind === 'mute' ? enable : prev.isMuted,
+          }
+        : null
+    );
+    if (enable) {
+      setSelectedPost(null);
+      void loadFeed();
     }
   };
 

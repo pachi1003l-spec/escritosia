@@ -1,6 +1,7 @@
 import {AlertTriangle, CheckCircle2, Lock, ShieldAlert, X} from 'lucide-react';
 import React, {useState} from 'react';
 import type {ReportReason, ReportTargetType} from '../types/escritosia';
+import {safeFetchJson} from '../utils/apiClient';
 
 interface ReportModalProps {
   authToken: string;
@@ -47,23 +48,28 @@ export const ReportModal: React.FC<ReportModalProps> = ({
     setErrorMsg(null);
     setSubmitting(true);
     try {
-      const res = await fetch('/api/reports', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({
-          targetType,
-          targetId,
-          reason,
-          description,
-          plagiarismReferenceUrl: reason === 'plagio' || targetType === 'plagiarism' ? plagiarismUrl : undefined,
-        }),
-      });
-      const data = (await res.json()) as {error?: string; report?: {priority: 'normal' | 'urgente'}};
-      if (!res.ok) throw new Error(data.error || 'No se pudo enviar la denuncia.');
-      setSubmittedPriority(data.report?.priority ?? 'normal');
+      const result = await safeFetchJson<{error?: string; report?: {priority: 'normal' | 'urgente'}}>(
+        '/api/reports',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            targetType,
+            targetId,
+            reason,
+            description,
+            plagiarismReferenceUrl:
+              reason === 'plagio' || targetType === 'plagiarism' ? plagiarismUrl : undefined,
+          }),
+        }
+      );
+      if (!result.ok && !result.isHtmlFallback) {
+        throw new Error(result.error || 'No se pudo enviar la denuncia.');
+      }
+      setSubmittedPriority(result.data?.report?.priority ?? 'normal');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Error al enviar el reporte.');
     } finally {

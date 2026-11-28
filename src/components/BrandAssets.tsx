@@ -7,9 +7,16 @@ interface AppIconProps {
 
 export const AppIcon: React.FC<AppIconProps> = ({className = 'w-8 h-8', size}) => (
   <img
-    src="/assets/aistudio/image_7f19e361.png"
-    alt="ESCRITOSIA Icon"
-    className={`object-cover rounded-xl shadow-sm ${className}`}
+    src="/escritosia.png"
+    alt="ESCRITOSIA"
+    className={`object-contain rounded-xl shadow-sm ${className}`}
+    onError={(e) => {
+      const target = e.currentTarget;
+      if (!target.dataset.fallback) {
+        target.dataset.fallback = '1';
+        target.src = '/assets/aistudio/image_7f19e361.png';
+      }
+    }}
     {...(size ? {width: size, height: size} : {})}
   />
 );
@@ -21,9 +28,16 @@ interface AppLogotypeProps {
 export const AppLogotype: React.FC<AppLogotypeProps> = ({className = 'max-w-md w-full'}) => (
   <div className={`overflow-hidden rounded-2xl shadow-md border border-[#B49A78]/30 bg-[#F7F2E8] ${className}`}>
     <img
-      src="/assets/aistudio/image_21d1da19.png"
-      alt="ESCRITOSIA Logotipo - Un espacio para escribir despacio"
+      src="/escritosia-logo.png"
+      alt="ESCRITOSIA — Un espacio para escribir despacio"
       className="w-full h-auto object-cover"
+      onError={(e) => {
+        const target = e.currentTarget;
+        if (!target.dataset.fallback) {
+          target.dataset.fallback = '1';
+          target.src = '/assets/aistudio/image_21d1da19.png';
+        }
+      }}
     />
   </div>
 );
