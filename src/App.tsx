@@ -1,0 +1,803 @@
+import {WifiOff} from 'lucide-react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {AIImageStudioModal} from './components/AIImageStudioModal';
+import {ConflictResolverModal} from './components/ConflictResolverModal';
+import {EditorWorkspace} from './components/EditorWorkspace';
+import {FoldersView} from './components/FoldersView';
+import {LibraryView} from './components/LibraryView';
+import {QuoteCardModal} from './components/QuoteCardModal';
+import {SyncAndDevicesView} from './components/SyncAndDevicesView';
+import {useOnlineStatus} from './hooks/usePWAInstall';
+import {localDb} from './services/localDb';
+import {fetchInitialState, runSynchronization} from './services/syncEngine';
+import type {
+  AccountProfile,
+  DocumentVersion,
+  Folder,
+  LibraryImage,
+  LiteraryDocument,
+} from './types/escritosia';
+
+type AppTab = 'editor' | 'folders' | 'library' | 'sync';
+
+export default function App() {
+  const browserOnline = useOnlineStatus();
+  const [simulatedOffline, setSimulatedOffline] = useState(false);
+  const effectivelyOnline = browserOnline && !simulatedOffline;
+
+  const [activeTab, setActiveTab] = useState<AppTab>('editor');
+  const [darkMode, setDarkMode] = useState(false);
+  const [loading, setLoading] = useState(true);
+
+  const [account, setAccount] = useState<AccountProfile>({
+    authorName: 'Clara Mendoza',
+    email: 'taller@escritosia.app',
+    planLabel: 'Edición Literaria 3.0',
+    lastSyncAt: null,
+  });
+  const [deviceId, setDeviceId] = useState('dev-local');
+  const [deviceName, setDeviceName] = useState('Taller principal');
+
+  const [documents, setDocuments] = useState<LiteraryDocument[]>([]);
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [images, setImages] = useState<LibraryImage[]>([]);
+  const [activeDocId, setActiveDocId] = useState<string | null>(null);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [syncing, setSyncing] = useState(false);
+  const [lastSyncNotice, setLastSyncNotice] = useState<string | null>(null);
+
+  // Modals
+  const [aiModalContext, setAiModalContext] = useState<{
+    mode: 'editor' | 'folder';
+    folder?: Folder | null;
+  } | null>(null);
+  const [quoteModalState, setQuoteModalState] = useState<{
+    doc: LiteraryDocument;
+    initialImage?: LibraryImage | null;
+  } | null>(null);
+  const [versionModalState, setVersionModalState] = useState<{
+    doc: LiteraryDocument;
+    tab: 'conflict' | 'history';
+  } | null>(null);
+
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wasOnlineRef = useRef<boolean>(effectivelyOnline);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (darkMode) root.classList.add('dark');
+    else root.classList.remove('dark');
+  }, [darkMode]);
+
+  const refreshPendingCount = useCallback(async () => {
+    const q = await localDb.getSyncQueue();
+    setPendingCount(q.length);
+  }, []);
+
+  const performSync = useCallback(
+    async (explicitDeviceId?: string, explicitDeviceName?: string) => {
+      if (!effectivelyOnline || syncing) return;
+      setSyncing(true);
+      setDocuments((prev) =>
+        prev.map((d) =>
+          d.syncStatus === 'pending-sync' || d.syncStatus === 'local-saved' || d.syncStatus === 'sync-error'
+            ? {...d, syncStatus: 'syncing'}
+            : d
+        )
+      );
+
+      const result = await runSynchronization({
+        deviceId: explicitDeviceId ?? deviceId,
+        deviceName: explicitDeviceName ?? deviceName,
+      });
+
+      setDocuments(result.documents);
+      setFolders(result.folders);
+      setImages(result.images);
+      if (result.account) setAccount(result.account);
+      await refreshPendingCount();
+      setSyncing(false);
+
+      if (result.conflictCount > 0) {
+        setLastSyncNotice(
+          `Sincronización pausada en ${result.conflictCount} escrito(s) con conflicto de versiones. Elige qué versión conservar.`
+        );
+      } else if (result.ok) {
+        setLastSyncNotice(
+          `Sincronización completada a las ${new Date(result.syncedAt ?? Date.now()).toLocaleTimeString('es-ES')}.`
+        );
+      } else if (result.error) {
+        setLastSyncNotice(`No se pudo completar la sincronización: ${result.error}`);
+      }
+    },
+    [effectivelyOnline, syncing, deviceId, deviceName, refreshPendingCount]
+  );
+
+  // Initial load from IndexedDB + server hydration
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      const identity = await localDb.getOrCreateDeviceIdentity();
+      if (!mounted) return;
+      setDeviceId(identity.deviceId);
+      setDeviceName(identity.deviceName);
+
+      const initial = await fetchInitialState(effectivelyOnline);
+      if (!mounted) return;
+      setAccount(initial.account);
+      setDocuments(initial.documents);
+      setFolders(initial.folders);
+      setImages(initial.images);
+      setActiveDocId((prev) => prev ?? initial.documents[0]?.id ?? null);
+      await refreshPendingCount();
+      setLoading(false);
+
+      const q = await localDb.getSyncQueue();
+      if (effectivelyOnline && q.length > 0) {
+        void performSync(identity.deviceId, identity.deviceName);
+      }
+    })();
+
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Auto-sync when connectivity returns (23.2)
+  useEffect(() => {
+    if (!loading && effectivelyOnline && !wasOnlineRef.current) {
+      void performSync();
+    }
+    wasOnlineRef.current = effectivelyOnline;
+  }, [effectivelyOnline, loading, performSync]);
+
+  const scheduleAutoSync = useCallback(() => {
+    if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    if (!effectivelyOnline) return;
+    syncTimerRef.current = setTimeout(() => {
+      void performSync();
+    }, 1200);
+  }, [effectivelyOnline, performSync]);
+
+  const handleCreateDoc = async (folderId: string | null = null) => {
+    const now = new Date().toISOString();
+    const newDoc: LiteraryDocument = {
+      id: `doc-${crypto.randomUUID().slice(0, 8)}`,
+      title: 'Nuevo escrito sin título',
+      content: '',
+      folderId,
+      formatting: {
+        fontFamily: 'serif',
+        fontSize: 19,
+        lineHeight: 1.75,
+        measure: 'standard',
+      },
+      coverImageId: null,
+      backgroundImageId: null,
+      embeddedImages: [],
+      downloadedOffline: true,
+      cloudOnly: false,
+      version: 0,
+      baseVersion: 0,
+      localUpdatedAt: now,
+      serverUpdatedAt: null,
+      lastEditedDevice: deviceName,
+      syncStatus: effectivelyOnline ? 'pending-sync' : 'local-saved',
+      history: [],
+    };
+
+    setDocuments((prev) => [newDoc, ...prev]);
+    setActiveDocId(newDoc.id);
+    setActiveTab('editor');
+    await localDb.saveDocument(newDoc);
+    await localDb.enqueueMutation({
+      mutationId: crypto.randomUUID(),
+      entityType: 'document',
+      action: 'upsert',
+      entityId: newDoc.id,
+      payload: null,
+      queuedAt: now,
+    });
+    await refreshPendingCount();
+    scheduleAutoSync();
+  };
+
+  const handleUpdateDoc = (
+    docId: string,
+    patch: Partial<
+      Pick<
+        LiteraryDocument,
+        | 'title'
+        | 'content'
+        | 'folderId'
+        | 'formatting'
+        | 'embeddedImages'
+        | 'coverImageId'
+        | 'backgroundImageId'
+      >
+    >
+  ) => {
+    const now = new Date().toISOString();
+    let updatedDoc: LiteraryDocument | null = null;
+
+    setDocuments((prev) =>
+      prev.map((doc) => {
+        if (doc.id !== docId) return doc;
+        updatedDoc = {
+          ...doc,
+          ...patch,
+          localUpdatedAt: now,
+          lastEditedDevice: deviceName,
+          syncStatus: doc.conflictRemote
+            ? 'conflict'
+            : effectivelyOnline
+              ? 'pending-sync'
+              : 'local-saved',
+        };
+        return updatedDoc;
+      })
+    );
+
+    if (updatedDoc) {
+      void localDb.saveDocument(updatedDoc);
+      void localDb
+        .enqueueMutation({
+          mutationId: crypto.randomUUID(),
+          entityType: 'document',
+          action: 'upsert',
+          entityId: docId,
+          payload: null,
+          queuedAt: now,
+        })
+        .then(refreshPendingCount);
+      scheduleAutoSync();
+    }
+  };
+
+  const handleDeleteDoc = async (docId: string) => {
+    const now = new Date().toISOString();
+    setDocuments((prev) => {
+      const remaining = prev.filter((d) => d.id !== docId);
+      if (activeDocId === docId) {
+        setActiveDocId(remaining[0]?.id ?? null);
+      }
+      return remaining;
+    });
+    await localDb.deleteDocument(docId);
+    await localDb.enqueueMutation({
+      mutationId: crypto.randomUUID(),
+      entityType: 'document',
+      action: 'delete',
+      entityId: docId,
+      payload: null,
+      queuedAt: now,
+    });
+    await refreshPendingCount();
+    scheduleAutoSync();
+  };
+
+  const handleToggleDocOffline = async (docId: string) => {
+    const target = documents.find((d) => d.id === docId);
+    if (!target) return;
+    const nextOffline = !target.downloadedOffline;
+
+    // If marking a cloud-only doc as offline while online, fetch latest from server first
+    const updated: LiteraryDocument = {
+      ...target,
+      downloadedOffline: nextOffline,
+      cloudOnly: !nextOffline && target.cloudOnly,
+    };
+
+    setDocuments((prev) => prev.map((d) => (d.id === docId ? updated : d)));
+    await localDb.saveDocument(updated);
+
+    if (nextOffline && target.coverImageId) {
+      const cover = images.find((i) => i.id === target.coverImageId);
+      if (cover?.url) void localDb.cacheMediaUrl(cover.url);
+    }
+  };
+
+  // Folders handlers
+  const handleCreateFolder = async (name: string, description: string) => {
+    const now = new Date().toISOString();
+    const newFolder: Folder = {
+      id: `folder-${crypto.randomUUID().slice(0, 8)}`,
+      name,
+      description,
+      coverImageId: null,
+      downloadedOffline: true,
+      version: 0,
+      baseVersion: 0,
+      updatedAt: now,
+      syncStatus: effectivelyOnline ? 'pending-sync' : 'local-saved',
+    };
+    setFolders((prev) => [...prev, newFolder]);
+    await localDb.saveFolder(newFolder);
+    await localDb.enqueueMutation({
+      mutationId: crypto.randomUUID(),
+      entityType: 'folder',
+      action: 'upsert',
+      entityId: newFolder.id,
+      payload: null,
+      queuedAt: now,
+    });
+    await refreshPendingCount();
+    scheduleAutoSync();
+  };
+
+  const handleDeleteFolder = async (folderId: string) => {
+    const now = new Date().toISOString();
+    setFolders((prev) => prev.filter((f) => f.id !== folderId));
+    setDocuments((prev) =>
+      prev.map((d) => (d.folderId === folderId ? {...d, folderId: null} : d))
+    );
+    await localDb.deleteFolder(folderId);
+    await localDb.enqueueMutation({
+      mutationId: crypto.randomUUID(),
+      entityType: 'folder',
+      action: 'delete',
+      entityId: folderId,
+      payload: null,
+      queuedAt: now,
+    });
+    await refreshPendingCount();
+    scheduleAutoSync();
+  };
+
+  const handleToggleFolderOffline = async (folderId: string) => {
+    const target = folders.find((f) => f.id === folderId);
+    if (!target) return;
+    const nextVal = !target.downloadedOffline;
+    const updated: Folder = {...target, downloadedOffline: nextVal};
+    setFolders((prev) => prev.map((f) => (f.id === folderId ? updated : f)));
+    await localDb.saveFolder(updated);
+
+    // Propagate offline download state to documents in that folder
+    const affectedDocs = documents.filter((d) => d.folderId === folderId);
+    for (const d of affectedDocs) {
+      const updatedDoc: LiteraryDocument = {
+        ...d,
+        downloadedOffline: nextVal,
+        cloudOnly: !nextVal && d.cloudOnly,
+      };
+      setDocuments((prev) => prev.map((item) => (item.id === d.id ? updatedDoc : item)));
+      await localDb.saveDocument(updatedDoc);
+    }
+  };
+
+  const handleAssignFolderCover = async (folderId: string, imageId: string) => {
+    const target = folders.find((f) => f.id === folderId);
+    if (!target) return;
+    const now = new Date().toISOString();
+    const updated: Folder = {
+      ...target,
+      coverImageId: imageId,
+      updatedAt: now,
+      syncStatus: effectivelyOnline ? 'pending-sync' : 'local-saved',
+    };
+    setFolders((prev) => prev.map((f) => (f.id === folderId ? updated : f)));
+    await localDb.saveFolder(updated);
+    await localDb.enqueueMutation({
+      mutationId: crypto.randomUUID(),
+      entityType: 'folder',
+      action: 'upsert',
+      entityId: folderId,
+      payload: null,
+      queuedAt: now,
+    });
+    await refreshPendingCount();
+    scheduleAutoSync();
+  };
+
+  // Image library handlers
+  const handleSaveImageToLibrary = async (img: LibraryImage) => {
+    const now = new Date().toISOString();
+    const toSave: LibraryImage = {
+      ...img,
+      syncStatus: effectivelyOnline ? 'pending-sync' : 'local-saved',
+    };
+    setImages((prev) => {
+      const exists = prev.some((i) => i.id === toSave.id);
+      return exists ? prev.map((i) => (i.id === toSave.id ? toSave : i)) : [toSave, ...prev];
+    });
+    await localDb.saveImage(toSave);
+    await localDb.enqueueMutation({
+      mutationId: crypto.randomUUID(),
+      entityType: 'image',
+      action: 'upsert',
+      entityId: toSave.id,
+      payload: null,
+      queuedAt: now,
+    });
+    await refreshPendingCount();
+    scheduleAutoSync();
+  };
+
+  const handleUploadImage = async (file: File) => {
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error('No se pudo leer la imagen.'));
+      reader.readAsDataURL(file);
+    });
+
+    const newImg: LibraryImage = {
+      id: `img-up-${Date.now()}`,
+      title: file.name.replace(/\.[^.]+$/, ''),
+      url: dataUrl,
+      source: 'upload',
+      aspectRatio: '4:3',
+      aiGenerated: false,
+      providerLabel: 'Archivo propio del autor',
+      downloadedOffline: true,
+      associatedDocIds: activeDocId ? [activeDocId] : [],
+      createdAt: new Date().toISOString(),
+      syncStatus: effectivelyOnline ? 'pending-sync' : 'local-saved',
+    };
+    await handleSaveImageToLibrary(newImg);
+  };
+
+  const handleInsertImageIntoDoc = async (docId: string, img: LibraryImage) => {
+    const doc = documents.find((d) => d.id === docId);
+    if (!doc) return;
+    const nextEmbedded = [
+      ...doc.embeddedImages,
+      {
+        id: `emb-${Date.now()}`,
+        imageId: img.id,
+        url: img.url,
+        title: img.title,
+        caption: img.prompt ? img.prompt.slice(0, 90) : img.title,
+        size: 'medium' as const,
+        align: 'center' as const,
+        aiGenerated: img.aiGenerated,
+      },
+    ];
+    handleUpdateDoc(docId, {embeddedImages: nextEmbedded});
+
+    if (!img.associatedDocIds.includes(docId)) {
+      await handleSaveImageToLibrary({
+        ...img,
+        associatedDocIds: [...img.associatedDocIds, docId],
+      });
+    }
+  };
+
+  const handleDeleteImage = async (imgId: string) => {
+    const now = new Date().toISOString();
+    setImages((prev) => prev.filter((i) => i.id !== imgId));
+    await localDb.deleteImage(imgId);
+    await localDb.enqueueMutation({
+      mutationId: crypto.randomUUID(),
+      entityType: 'image',
+      action: 'delete',
+      entityId: imgId,
+      payload: null,
+      queuedAt: now,
+    });
+    await refreshPendingCount();
+    scheduleAutoSync();
+  };
+
+  const handleToggleImageOffline = async (imgId: string) => {
+    const img = images.find((i) => i.id === imgId);
+    if (!img) return;
+    const next = !img.downloadedOffline;
+    const updated = {...img, downloadedOffline: next};
+    setImages((prev) => prev.map((i) => (i.id === imgId ? updated : i)));
+    await localDb.saveImage(updated);
+    if (next) void localDb.cacheMediaUrl(img.url);
+    else void localDb.removeMediaUrlFromCache(img.url);
+  };
+
+  const handleResolveConflict = async (params: {
+    docId: string;
+    resolution: 'keep-local' | 'keep-remote' | 'merge' | 'keep-both';
+    mergedTitle?: string;
+    mergedContent?: string;
+  }) => {
+    const localDoc = documents.find((d) => d.id === params.docId);
+    if (!localDoc) return;
+
+    const res = await fetch('/api/sync/resolve', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        ...params,
+        deviceName,
+        localDoc,
+      }),
+    });
+    if (!res.ok) return;
+
+    const data = (await res.json()) as {
+      serverState: {
+        account: AccountProfile;
+        documents: LiteraryDocument[];
+        folders: Folder[];
+        images: LibraryImage[];
+      };
+    };
+
+    const q = await localDb.getSyncQueue();
+    const clearIds = q
+      .filter((m) => m.entityType === 'document' && m.entityId === params.docId)
+      .map((m) => m.mutationId);
+    await localDb.clearSyncQueueIds(clearIds);
+
+    const syncedDocs = data.serverState.documents.map((d) => ({
+      ...d,
+      syncStatus: 'synced' as const,
+      conflictRemote: null,
+      syncError: null,
+    }));
+    setDocuments(syncedDocs);
+    setAccount(data.serverState.account);
+    await localDb.replaceDocuments(syncedDocs);
+    await refreshPendingCount();
+    setLastSyncNotice('Conflicto resuelto y versiones conservadas correctamente.');
+  };
+
+  const handleRestoreVersion = (docId: string, snap: DocumentVersion) => {
+    handleUpdateDoc(docId, {
+      title: snap.title,
+      content: snap.content,
+      formatting: snap.formatting,
+    });
+  };
+
+  const handleSimulateRemoteEdit = async (
+    docId: string,
+    remoteDeviceLabel: string,
+    paragraph: string
+  ) => {
+    await fetch('/api/sync/simulate-remote-edit', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        docId,
+        remoteDeviceName: remoteDeviceLabel,
+        appendedParagraph: paragraph,
+      }),
+    });
+  };
+
+  const activeDoc = documents.find((d) => d.id === activeDocId) ?? documents[0] ?? null;
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#FAF9F6] dark:bg-[#111214] text-[#18181B] dark:text-[#F4F3EE]">
+      {/* Strict 3-Zone Top Bar Contract */}
+      <header className="h-16 border-b border-[#E5E1D8] dark:border-zinc-800 px-4 sm:px-8 flex items-center justify-between gap-8 bg-[#FAF9F6] dark:bg-[#111214] shrink-0">
+        {/* Zone 1: Single-element brand wordmark */}
+        <button
+          type="button"
+          onClick={() => setActiveTab('editor')}
+          className="font-editorial text-2xl font-bold tracking-tight text-[#18181B] dark:text-[#F4F3EE] whitespace-nowrap shrink-0"
+        >
+          ESCRITOSIA
+        </button>
+
+        {/* Zone 2: 4 single-line text navigation links */}
+        <nav className="flex items-center gap-5 sm:gap-7 text-xs sm:text-sm font-medium text-zinc-600 dark:text-zinc-400 overflow-x-auto">
+          {(
+            [
+              {id: 'editor', label: 'Escritos'},
+              {id: 'folders', label: 'Carpetas'},
+              {id: 'library', label: 'Biblioteca'},
+              {id: 'sync', label: 'Sincronización'},
+            ] as const
+          ).map((nav) => (
+            <button
+              key={nav.id}
+              type="button"
+              onClick={() => setActiveTab(nav.id)}
+              className={`py-1 whitespace-nowrap shrink-0 transition border-b-2 ${
+                activeTab === nav.id
+                  ? 'border-[#1E40AF] text-[#18181B] dark:text-white font-semibold'
+                  : 'border-transparent hover:text-[#18181B] dark:hover:text-white'
+              }`}
+            >
+              {nav.label}
+            </button>
+          ))}
+        </nav>
+
+        {/* Zone 3: 1 Primary CTA button */}
+        <div className="shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleCreateDoc(null)}
+            className="px-4 py-2 text-xs font-medium text-white bg-[#18181B] dark:bg-[#F4F3EE] dark:text-[#18181B] rounded-lg hover:opacity-90 transition whitespace-nowrap shrink-0"
+          >
+            Nuevo escrito
+          </button>
+        </div>
+      </header>
+
+      {/* Clear Offline Indicator Bar (23.1) */}
+      {!effectivelyOnline && (
+        <div className="bg-amber-100 dark:bg-amber-950/60 border-b border-amber-300 dark:border-amber-900 px-4 sm:px-8 py-2 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950 dark:text-amber-100">
+          <div className="flex items-center gap-2">
+            <WifiOff className="w-4 h-4 shrink-0" />
+            <span>
+              <strong>Funcionando sin conexión</strong> — Puedes crear, editar y organizar escritos descargados. Los cambios se sincronizarán automáticamente al volver a conectarte.
+            </span>
+          </div>
+          {simulatedOffline && (
+            <button
+              type="button"
+              onClick={() => setSimulatedOffline(false)}
+              className="px-3 py-1 text-xs font-medium rounded-md bg-amber-900 text-white dark:bg-amber-200 dark:text-amber-950 whitespace-nowrap"
+            >
+              Reconectar ahora
+            </button>
+          )}
+        </div>
+      )}
+
+      {loading ? (
+        <div className="flex-1 flex items-center justify-center text-sm text-zinc-500">
+          Abriendo tu taller literario...
+        </div>
+      ) : (
+        <div className="flex-1 flex flex-col">
+          {activeTab === 'editor' && (
+            <EditorWorkspace
+              documents={documents}
+              folders={folders}
+              images={images}
+              activeDocId={activeDoc?.id ?? null}
+              isOnline={effectivelyOnline}
+              darkMode={darkMode}
+              onToggleDarkMode={() => setDarkMode((d) => !d)}
+              onSelectDoc={(id) => setActiveDocId(id)}
+              onCreateDoc={handleCreateDoc}
+              onUpdateDoc={handleUpdateDoc}
+              onDeleteDoc={handleDeleteDoc}
+              onToggleDocOffline={handleToggleDocOffline}
+              onOpenAIStudio={() => setAiModalContext({mode: 'editor', folder: null})}
+              onOpenQuoteCard={() => {
+                if (activeDoc) setQuoteModalState({doc: activeDoc});
+              }}
+              onOpenVersionHistory={(tab) => {
+                if (activeDoc) setVersionModalState({doc: activeDoc, tab});
+              }}
+              onRetrySync={() => performSync()}
+            />
+          )}
+
+          {activeTab === 'folders' && (
+            <FoldersView
+              folders={folders}
+              documents={documents}
+              images={images}
+              onCreateFolder={handleCreateFolder}
+              onDeleteFolder={handleDeleteFolder}
+              onToggleFolderOffline={handleToggleFolderOffline}
+              onOpenFolderInEditor={(docId) => {
+                setActiveDocId(docId);
+                setActiveTab('editor');
+              }}
+              onOpenAIForFolder={(folder) => setAiModalContext({mode: 'folder', folder})}
+              onAssignFolderCoverFromLibrary={handleAssignFolderCover}
+            />
+          )}
+
+          {activeTab === 'library' && (
+            <LibraryView
+              images={images}
+              documents={documents}
+              activeDocument={activeDoc}
+              onUploadImage={handleUploadImage}
+              onOpenAIStudio={() => setAiModalContext({mode: 'editor', folder: null})}
+              onToggleImageOffline={handleToggleImageOffline}
+              onAssociateDoc={async (imageId, docId) => {
+                const img = images.find((i) => i.id === imageId);
+                if (!img || img.associatedDocIds.includes(docId)) return;
+                await handleSaveImageToLibrary({
+                  ...img,
+                  associatedDocIds: [...img.associatedDocIds, docId],
+                });
+              }}
+              onInsertIntoActiveDoc={async (img) => {
+                if (!activeDoc) return;
+                await handleInsertImageIntoDoc(activeDoc.id, img);
+                setActiveTab('editor');
+              }}
+              onSetCoverOnActiveDoc={async (img) => {
+                if (!activeDoc) return;
+                handleUpdateDoc(activeDoc.id, {coverImageId: img.id});
+                setActiveTab('editor');
+              }}
+              onDeleteImage={handleDeleteImage}
+            />
+          )}
+
+          {activeTab === 'sync' && (
+            <SyncAndDevicesView
+              account={account}
+              documents={documents}
+              deviceId={deviceId}
+              deviceName={deviceName}
+              onChangeDeviceName={async (name) => {
+                const trimmed = name.trim() || 'Dispositivo actual';
+                setDeviceName(trimmed);
+                await localDb.setMeta('deviceName', trimmed);
+              }}
+              browserOnline={browserOnline}
+              simulatedOffline={simulatedOffline}
+              onToggleSimulatedOffline={() => setSimulatedOffline((v) => !v)}
+              pendingCount={pendingCount}
+              syncing={syncing}
+              lastSyncNotice={lastSyncNotice}
+              onSyncNow={() => performSync()}
+              onSimulateRemoteEdit={handleSimulateRemoteEdit}
+              onOpenConflictModal={(doc) => setVersionModalState({doc, tab: 'conflict'})}
+              onToggleDocOffline={handleToggleDocOffline}
+              onPurgeLocalVault={async () => {
+                await localDb.purgePrivateLocalVault();
+                setDocuments([]);
+                setFolders([]);
+                setImages([]);
+                setPendingCount(0);
+                setLastSyncNotice(
+                  'Copias locales eliminadas de este dispositivo. Recarga conectado para restaurar desde el servidor.'
+                );
+              }}
+            />
+          )}
+        </div>
+      )}
+
+      {/* AI Image Studio Modal */}
+      {aiModalContext && (
+        <AIImageStudioModal
+          isOnline={effectivelyOnline}
+          contextMode={aiModalContext.mode}
+          activeDocument={activeDoc}
+          activeFolder={aiModalContext.folder ?? null}
+          onSaveToLibrary={handleSaveImageToLibrary}
+          onInsertIntoDocument={handleInsertImageIntoDoc}
+          onSetDocumentCover={async (docId, img) => {
+            handleUpdateDoc(docId, {coverImageId: img.id});
+          }}
+          onSetDocumentBackground={async (docId, img) => {
+            handleUpdateDoc(docId, {backgroundImageId: img.id});
+          }}
+          onSetFolderCover={async (folderId, img) => {
+            await handleAssignFolderCover(folderId, img.id);
+          }}
+          onOpenQuoteCard={(img) => {
+            setAiModalContext(null);
+            if (activeDoc) {
+              setQuoteModalState({doc: activeDoc, initialImage: img});
+            }
+          }}
+          onDeleteImage={handleDeleteImage}
+          onClose={() => setAiModalContext(null)}
+        />
+      )}
+
+      {/* Quote Card Modal */}
+      {quoteModalState && (
+        <QuoteCardModal
+          document={quoteModalState.doc}
+          images={images}
+          initialImage={quoteModalState.initialImage}
+          onClose={() => setQuoteModalState(null)}
+        />
+      )}
+
+      {/* Conflict & Version History Modal */}
+      {versionModalState && (
+        <ConflictResolverModal
+          document={versionModalState.doc}
+          initialTab={versionModalState.tab}
+          onResolveConflict={handleResolveConflict}
+          onRestoreVersion={handleRestoreVersion}
+          onClose={() => setVersionModalState(null)}
+        />
+      )}
+    </div>
+  );
+}

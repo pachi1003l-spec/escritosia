@@ -1,0 +1,714 @@
+import {
+  AlertTriangle,
+  BookOpen,
+  Download,
+  HardDrive,
+  History,
+  ImagePlus,
+  Menu,
+  Moon,
+  Plus,
+  Quote,
+  RefreshCw,
+  Search,
+  Sun,
+  Trash2,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import React, {useMemo, useState} from 'react';
+import type {
+  DocumentFormatting,
+  EmbeddedImage,
+  Folder,
+  LibraryImage,
+  LiteraryDocument,
+} from '../types/escritosia';
+import {PWAInstallButton} from './PWAInstallButton';
+import {SyncStatusLabel} from './SyncStatusLabel';
+
+interface EditorWorkspaceProps {
+  documents: LiteraryDocument[];
+  folders: Folder[];
+  images: LibraryImage[];
+  activeDocId: string | null;
+  isOnline: boolean;
+  darkMode: boolean;
+  onToggleDarkMode: () => void;
+  onSelectDoc: (docId: string) => void;
+  onCreateDoc: (folderId?: string | null) => Promise<void>;
+  onUpdateDoc: (
+    docId: string,
+    patch: Partial<Pick<LiteraryDocument, 'title' | 'content' | 'folderId' | 'formatting' | 'embeddedImages' | 'coverImageId' | 'backgroundImageId'>>
+  ) => void;
+  onDeleteDoc: (docId: string) => Promise<void>;
+  onToggleDocOffline: (docId: string) => Promise<void>;
+  onOpenAIStudio: () => void;
+  onOpenQuoteCard: () => void;
+  onOpenVersionHistory: (tab: 'conflict' | 'history') => void;
+  onRetrySync: () => Promise<void>;
+}
+
+export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
+  documents,
+  folders,
+  images,
+  activeDocId,
+  isOnline,
+  darkMode,
+  onToggleDarkMode,
+  onSelectDoc,
+  onCreateDoc,
+  onUpdateDoc,
+  onDeleteDoc,
+  onToggleDocOffline,
+  onOpenAIStudio,
+  onOpenQuoteCard,
+  onOpenVersionHistory,
+  onRetrySync,
+}) => {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [folderFilter, setFolderFilter] = useState<string>('all');
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  const activeDoc = useMemo(
+    () => documents.find((d) => d.id === activeDocId) ?? documents[0] ?? null,
+    [documents, activeDocId]
+  );
+
+  const filteredDocs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return documents.filter((doc) => {
+      if (folderFilter !== 'all' && doc.folderId !== folderFilter) return false;
+      if (!q) return true;
+      return (
+        doc.title.toLowerCase().includes(q) || doc.content.toLowerCase().includes(q)
+      );
+    });
+  }, [documents, folderFilter, searchQuery]);
+
+  const coverImage = activeDoc?.coverImageId
+    ? images.find((img) => img.id === activeDoc.coverImageId) ?? null
+    : null;
+  const backgroundImage = activeDoc?.backgroundImageId
+    ? images.find((img) => img.id === activeDoc.backgroundImageId) ?? null
+    : null;
+
+  const stats = useMemo(() => {
+    if (!activeDoc) return {words: 0, chars: 0, minutes: 0};
+    const trimmed = activeDoc.content.trim();
+    const words = trimmed ? trimmed.split(/\s+/).length : 0;
+    const chars = activeDoc.content.length;
+    const minutes = Math.max(1, Math.ceil(words / 200));
+    return {words, chars, minutes};
+  }, [activeDoc]);
+
+  const updateFormatting = (patch: Partial<DocumentFormatting>) => {
+    if (!activeDoc) return;
+    onUpdateDoc(activeDoc.id, {
+      formatting: {...activeDoc.formatting, ...patch},
+    });
+  };
+
+  const updateEmbeddedImage = (
+    embId: string,
+    patch: Partial<Pick<EmbeddedImage, 'size' | 'align' | 'caption'>>
+  ) => {
+    if (!activeDoc) return;
+    const next = activeDoc.embeddedImages.map((item) =>
+      item.id === embId ? {...item, ...patch} : item
+    );
+    onUpdateDoc(activeDoc.id, {embeddedImages: next});
+  };
+
+  const removeEmbeddedImage = (embId: string) => {
+    if (!activeDoc) return;
+    onUpdateDoc(activeDoc.id, {
+      embeddedImages: activeDoc.embeddedImages.filter((item) => item.id !== embId),
+    });
+  };
+
+  const isLockedCloudOnly = Boolean(activeDoc?.cloudOnly && !activeDoc?.downloadedOffline);
+
+  const sidebarContent = (
+    <div className="flex flex-col h-full">
+      <div className="p-4 border-b border-[#E5E1D8] dark:border-zinc-800 space-y-3">
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Buscar escritos..."
+            className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-950 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
+          />
+        </div>
+
+        <select
+          value={folderFilter}
+          onChange={(e) => setFolderFilter(e.target.value)}
+          aria-label="Filtrar por carpeta"
+          className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-950"
+        >
+          <option value="all">Todas las carpetas ({documents.length})</option>
+          {folders.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.name}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="flex-1 overflow-y-auto divide-y divide-[#E5E1D8]/70 dark:divide-zinc-800/70">
+        {filteredDocs.length === 0 ? (
+          <div className="p-6 text-center text-xs text-zinc-500">
+            No se encontraron escritos con ese filtro.
+          </div>
+        ) : (
+          filteredDocs.map((doc) => {
+            const isSelected = activeDoc?.id === doc.id;
+            const folderName = folders.find((f) => f.id === doc.folderId)?.name ?? 'Sin carpeta';
+            const wc = doc.content.trim() ? doc.content.trim().split(/\s+/).length : 0;
+
+            return (
+              <button
+                key={doc.id}
+                type="button"
+                onClick={() => {
+                  onSelectDoc(doc.id);
+                  setMobileSidebarOpen(false);
+                }}
+                className={`w-full text-left px-4 py-3.5 transition ${
+                  isSelected
+                    ? 'bg-white dark:bg-zinc-900'
+                    : 'hover:bg-[#F1EFEA]/60 dark:hover:bg-zinc-900/50'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <h3
+                    className={`font-editorial text-lg leading-snug line-clamp-1 ${
+                      isSelected
+                        ? 'font-semibold text-[#1E40AF] dark:text-blue-400'
+                        : 'font-medium text-[#18181B] dark:text-zinc-100'
+                    }`}
+                  >
+                    {doc.title || 'Sin título'}
+                  </h3>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  <span className="truncate max-w-[110px]">{folderName}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-metrics">{wc} pal.</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{doc.downloadedOffline ? 'Local' : 'Solo red'}</span>
+                </div>
+                <div className="mt-1.5">
+                  <SyncStatusLabel status={doc.syncStatus} compact />
+                </div>
+              </button>
+            );
+          })
+        )}
+      </div>
+
+      <div className="p-4 border-t border-[#E5E1D8] dark:border-zinc-800 space-y-2.5 bg-[#F1EFEA]/50 dark:bg-zinc-950/60">
+        <button
+          type="button"
+          onClick={() => void onCreateDoc(folderFilter === 'all' ? null : folderFilter)}
+          className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span>Nuevo borrador</span>
+        </button>
+        <div className="flex items-center justify-center">
+          <PWAInstallButton />
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex flex-1 min-h-[calc(100vh-4rem)] relative">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex w-76 shrink-0 flex-col border-r border-[#E5E1D8] dark:border-zinc-800 bg-[#F6F4EF] dark:bg-zinc-950">
+        {sidebarContent}
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileSidebarOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden flex">
+          <div className="w-76 max-w-[85vw] bg-[#F6F4EF] dark:bg-zinc-950 h-full border-r border-[#E5E1D8] dark:border-zinc-800 flex flex-col">
+            <div className="px-4 py-3 border-b border-[#E5E1D8] dark:border-zinc-800 flex items-center justify-between">
+              <span className="font-editorial text-lg font-semibold">Tus escritos</span>
+              <button
+                type="button"
+                onClick={() => setMobileSidebarOpen(false)}
+                className="p-1.5 rounded-lg"
+                aria-label="Cerrar lista"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-hidden">{sidebarContent}</div>
+          </div>
+          <button
+            type="button"
+            aria-label="Cerrar fondo"
+            onClick={() => setMobileSidebarOpen(false)}
+            className="flex-1 bg-black/40"
+          />
+        </div>
+      )}
+
+      {/* Main Editor Canvas */}
+      <main className="flex-1 relative flex flex-col overflow-y-auto">
+        {backgroundImage && (
+          <div className="pointer-events-none fixed inset-0 z-0 opacity-20 dark:opacity-15">
+            <img
+              src={backgroundImage.url}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover"
+            />
+          </div>
+        )}
+
+        {activeDoc ? (
+          <div className="relative z-10 flex-1 flex flex-col">
+            {/* Compact Editor Toolbar */}
+            <div className="border-b border-[#E5E1D8] dark:border-zinc-800 bg-[#FAF9F6]/90 dark:bg-[#111214]/90 backdrop-blur-sm px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMobileSidebarOpen(true)}
+                  className="lg:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[#D8D3C8] dark:border-zinc-700 rounded-lg"
+                >
+                  <Menu className="w-3.5 h-3.5" />
+                  <span>Escritos</span>
+                </button>
+
+                <select
+                  value={activeDoc.folderId ?? ''}
+                  onChange={(e) =>
+                    onUpdateDoc(activeDoc.id, {
+                      folderId: e.target.value || null,
+                    })
+                  }
+                  aria-label="Carpeta del escrito"
+                  className="px-2.5 py-1.5 text-xs rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 max-w-[160px]"
+                >
+                  <option value="">Sin carpeta</option>
+                  {folders.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+
+                <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#F1EFEA] dark:bg-zinc-800">
+                  <button
+                    type="button"
+                    onClick={() => updateFormatting({fontFamily: 'serif'})}
+                    className={`px-2.5 py-1 text-xs rounded-md transition whitespace-nowrap ${
+                      activeDoc.formatting.fontFamily === 'serif'
+                        ? 'bg-white dark:bg-zinc-900 text-[#18181B] dark:text-white shadow-sm font-medium'
+                        : 'text-zinc-600 dark:text-zinc-400'
+                    }`}
+                  >
+                    Literaria
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateFormatting({fontFamily: 'sans'})}
+                    className={`px-2.5 py-1 text-xs rounded-md transition whitespace-nowrap ${
+                      activeDoc.formatting.fontFamily === 'sans'
+                        ? 'bg-white dark:bg-zinc-900 text-[#18181B] dark:text-white shadow-sm font-medium'
+                        : 'text-zinc-600 dark:text-zinc-400'
+                    }`}
+                  >
+                    Moderna
+                  </button>
+                </div>
+
+                <div className="hidden sm:flex items-center gap-1 border border-[#D8D3C8] dark:border-zinc-700 rounded-lg px-2 py-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateFormatting({
+                        fontSize: Math.max(15, activeDoc.formatting.fontSize - 1),
+                      })
+                    }
+                    className="px-1.5 hover:text-[#1E40AF]"
+                    title="Reducir tamaño"
+                  >
+                    A-
+                  </button>
+                  <span className="font-metrics text-[11px] text-zinc-500">
+                    {activeDoc.formatting.fontSize}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateFormatting({
+                        fontSize: Math.min(24, activeDoc.formatting.fontSize + 1),
+                      })
+                    }
+                    className="px-1.5 hover:text-[#1E40AF]"
+                    title="Aumentar tamaño"
+                  >
+                    A+
+                  </button>
+                </div>
+
+                <select
+                  value={String(activeDoc.formatting.lineHeight)}
+                  onChange={(e) => updateFormatting({lineHeight: Number(e.target.value)})}
+                  aria-label="Interlineado"
+                  className="hidden md:block px-2 py-1.5 text-xs rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 font-metrics"
+                >
+                  <option value="1.5">Interlineado 1.5</option>
+                  <option value="1.75">Interlineado 1.75</option>
+                  <option value="2">Interlineado 2.0</option>
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onOpenAIStudio}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#1E40AF] rounded-lg hover:opacity-90 whitespace-nowrap"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  <span>Generar imagen con IA</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onOpenQuoteCard}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[#D8D3C8] dark:border-zinc-700 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 whitespace-nowrap"
+                >
+                  <Quote className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Tarjeta de cita</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenVersionHistory(activeDoc.conflictRemote ? 'conflict' : 'history')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[#D8D3C8] dark:border-zinc-700 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 whitespace-nowrap"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Versiones</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void onToggleDocOffline(activeDoc.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border rounded-lg transition whitespace-nowrap ${
+                    activeDoc.downloadedOffline
+                      ? 'border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30'
+                      : 'border-[#D8D3C8] dark:border-zinc-700 text-zinc-700 dark:text-zinc-300'
+                  }`}
+                  title="Disponibilidad sin conexión"
+                >
+                  <HardDrive className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">
+                    {activeDoc.downloadedOffline ? 'Sin conexión' : 'Solo en línea'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleDarkMode}
+                  className="p-1.5 border border-[#D8D3C8] dark:border-zinc-700 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
+                  aria-label="Cambiar tema de lectura"
+                  title={darkMode ? 'Modo papel claro' : 'Modo lectura nocturna'}
+                >
+                  {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void onDeleteDoc(activeDoc.id)}
+                  className="p-1.5 text-zinc-400 hover:text-rose-600 rounded-lg"
+                  aria-label="Eliminar escrito"
+                  title="Eliminar escrito"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Conflict Alert Banner */}
+            {activeDoc.conflictRemote && (
+              <div className="bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-900 px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 text-xs text-rose-900 dark:text-rose-200">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    Se detectó un conflicto entre tu borrador local y la versión guardada desde{' '}
+                    <strong>{activeDoc.conflictRemote.deviceName}</strong>. Tus cambios siguen intactos.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenVersionHistory('conflict')}
+                  className="px-3.5 py-1.5 text-xs font-medium text-white bg-rose-700 rounded-lg hover:bg-rose-800 whitespace-nowrap"
+                >
+                  Comparar y resolver
+                </button>
+              </div>
+            )}
+
+            {/* Manuscript Body */}
+            <div className="flex-1 px-4 sm:px-10 py-8 sm:py-12">
+              <div
+                className={`mx-auto transition-all ${
+                  activeDoc.formatting.measure === 'wide'
+                    ? 'max-w-4xl'
+                    : activeDoc.formatting.measure === 'narrow'
+                      ? 'max-w-xl'
+                      : 'max-w-2xl'
+                } bg-[#FAF9F6]/92 dark:bg-[#111214]/92 rounded-2xl p-6 sm:p-10 border border-[#E5E1D8]/80 dark:border-zinc-800/80`}
+              >
+                {isLockedCloudOnly ? (
+                  <div className="py-12 text-center space-y-4">
+                    <div className="w-12 h-12 mx-auto rounded-full bg-[#F1EFEA] dark:bg-zinc-800 flex items-center justify-center text-zinc-500">
+                      {isOnline ? <Download className="w-5 h-5" /> : <WifiOff className="w-5 h-5" />}
+                    </div>
+                    <h2 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
+                      {activeDoc.title}
+                    </h2>
+                    <p className="text-sm text-zinc-600 dark:text-zinc-400 max-w-md mx-auto leading-relaxed">
+                      {isOnline
+                        ? 'Este escrito reside únicamente en el servidor y aún no fue descargado para uso sin conexión.'
+                        : 'Este escrito no fue descargado previamente en este dispositivo. Conéctate a internet para abrirlo o descargarlo.'}
+                    </p>
+                    {isOnline && (
+                      <button
+                        type="button"
+                        onClick={() => void onToggleDocOffline(activeDoc.id)}
+                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#18181B] dark:bg-zinc-100 dark:text-zinc-900 rounded-lg"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Descargar para usar sin conexión</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-6">
+                    {coverImage && (
+                      <div className="flex flex-col sm:flex-row items-start sm:items-end gap-5 pb-6 border-b border-[#E5E1D8] dark:border-zinc-800">
+                        <img
+                          src={coverImage.url}
+                          alt={`Portada de ${activeDoc.title}`}
+                          referrerPolicy="no-referrer"
+                          className="w-28 aspect-[3/4] object-cover rounded-lg border border-[#E5E1D8] dark:border-zinc-800 shadow-sm shrink-0"
+                        />
+                        <div className="space-y-1.5">
+                          <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                            Portada de la obra {coverImage.aiGenerated ? '· Generada con IA' : ''}
+                          </span>
+                          <p className="text-xs text-zinc-600 dark:text-zinc-400">
+                            {coverImage.title}
+                          </p>
+                          <div className="flex items-center gap-3 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => onUpdateDoc(activeDoc.id, {coverImageId: null})}
+                              className="text-xs text-rose-700 dark:text-rose-400 hover:underline"
+                            >
+                              Quitar portada
+                            </button>
+                            {backgroundImage && (
+                              <button
+                                type="button"
+                                onClick={() => onUpdateDoc(activeDoc.id, {backgroundImageId: null})}
+                                className="text-xs text-zinc-600 dark:text-zinc-400 hover:underline"
+                              >
+                                Quitar fondo
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {!coverImage && backgroundImage && (
+                      <div className="flex items-center justify-between text-xs text-zinc-500 pb-2 border-b border-[#E5E1D8] dark:border-zinc-800">
+                        <span>Fondo activo: {backgroundImage.title}</span>
+                        <button
+                          type="button"
+                          onClick={() => onUpdateDoc(activeDoc.id, {backgroundImageId: null})}
+                          className="text-rose-700 dark:text-rose-400 hover:underline"
+                        >
+                          Quitar fondo
+                        </button>
+                      </div>
+                    )}
+
+                    <input
+                      type="text"
+                      value={activeDoc.title}
+                      onChange={(e) => onUpdateDoc(activeDoc.id, {title: e.target.value})}
+                      placeholder="Título del escrito..."
+                      className="w-full bg-transparent font-editorial text-3xl sm:text-4xl font-semibold text-[#18181B] dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
+                    />
+
+                    <textarea
+                      value={activeDoc.content}
+                      onChange={(e) => onUpdateDoc(activeDoc.id, {content: e.target.value})}
+                      placeholder="Empieza a escribir despacio. Cada palabra se conserva primero en tu dispositivo..."
+                      rows={14}
+                      style={{
+                        fontFamily:
+                          activeDoc.formatting.fontFamily === 'serif'
+                            ? 'var(--font-serif)'
+                            : 'var(--font-sans)',
+                        fontSize: `${activeDoc.formatting.fontSize}px`,
+                        lineHeight: activeDoc.formatting.lineHeight,
+                      }}
+                      className="w-full bg-transparent text-[#18181B] dark:text-zinc-200 placeholder:text-zinc-400 focus:outline-none resize-y min-h-[320px]"
+                    />
+
+                    {/* Embedded Figures inside the active document (24.5) */}
+                    {activeDoc.embeddedImages.length > 0 && (
+                      <div className="pt-6 border-t border-[#E5E1D8] dark:border-zinc-800 space-y-6">
+                        <h3 className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                          Ilustraciones insertadas en el escrito ({activeDoc.embeddedImages.length})
+                        </h3>
+
+                        <div className="space-y-6">
+                          {activeDoc.embeddedImages.map((fig) => {
+                            const widthClass =
+                              fig.size === 'small'
+                                ? 'max-w-[240px]'
+                                : fig.size === 'medium'
+                                  ? 'max-w-md'
+                                  : 'w-full';
+                            const alignClass =
+                              fig.align === 'left'
+                                ? 'mr-auto'
+                                : fig.align === 'right'
+                                  ? 'ml-auto'
+                                  : 'mx-auto';
+
+                            return (
+                              <figure
+                                key={fig.id}
+                                className={`${widthClass} ${alignClass} rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-white dark:bg-zinc-950 p-3 space-y-2.5`}
+                              >
+                                <img
+                                  src={fig.url}
+                                  alt={fig.title}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full rounded-lg object-cover max-h-96"
+                                />
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                                  <span>
+                                    {fig.aiGenerated ? 'Ilustración generada con IA' : 'Imagen del autor'}
+                                  </span>
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <select
+                                      value={fig.size}
+                                      onChange={(e) =>
+                                        updateEmbeddedImage(fig.id, {
+                                          size: e.target.value as EmbeddedImage['size'],
+                                        })
+                                      }
+                                      aria-label="Tamaño de ilustración"
+                                      className="rounded border border-[#D8D3C8] dark:border-zinc-700 bg-transparent px-1.5 py-0.5 text-[11px]"
+                                    >
+                                      <option value="small">Pequeña</option>
+                                      <option value="medium">Mediana</option>
+                                      <option value="full">Completa</option>
+                                    </select>
+                                    <select
+                                      value={fig.align}
+                                      onChange={(e) =>
+                                        updateEmbeddedImage(fig.id, {
+                                          align: e.target.value as EmbeddedImage['align'],
+                                        })
+                                      }
+                                      aria-label="Posición de ilustración"
+                                      className="rounded border border-[#D8D3C8] dark:border-zinc-700 bg-transparent px-1.5 py-0.5 text-[11px]"
+                                    >
+                                      <option value="left">Izquierda</option>
+                                      <option value="center">Centro</option>
+                                      <option value="right">Derecha</option>
+                                    </select>
+                                    <button
+                                      type="button"
+                                      onClick={() => removeEmbeddedImage(fig.id)}
+                                      className="px-1.5 py-0.5 text-rose-600 hover:underline"
+                                    >
+                                      Quitar
+                                    </button>
+                                  </div>
+                                </div>
+                                <input
+                                  type="text"
+                                  value={fig.caption}
+                                  onChange={(e) =>
+                                    updateEmbeddedImage(fig.id, {caption: e.target.value})
+                                  }
+                                  placeholder="Pie de ilustración opcional..."
+                                  className="w-full text-xs text-zinc-600 dark:text-zinc-300 bg-transparent border-t border-[#E5E1D8]/60 dark:border-zinc-800 pt-2 focus:outline-none"
+                                />
+                              </figure>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Quiet Status Footer */}
+            <footer className="border-t border-[#E5E1D8] dark:border-zinc-800 bg-[#FAF9F6]/90 dark:bg-[#111214]/90 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-500 dark:text-zinc-400">
+              <div className="flex flex-wrap items-center gap-3 font-metrics">
+                <span>{stats.words} palabras</span>
+                <span aria-hidden="true">·</span>
+                <span>{stats.chars} caracteres</span>
+                <span aria-hidden="true">·</span>
+                <span>{stats.minutes} min lectura</span>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <SyncStatusLabel
+                  status={activeDoc.syncStatus}
+                  errorText={activeDoc.syncError}
+                />
+                {activeDoc.syncStatus === 'sync-error' && (
+                  <button
+                    type="button"
+                    onClick={() => void onRetrySync()}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[#1E40AF] dark:text-blue-400 hover:underline"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Reintentar</span>
+                  </button>
+                )}
+              </div>
+            </footer>
+          </div>
+        ) : (
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
+            <BookOpen className="w-10 h-10 text-zinc-400" />
+            <h2 className="font-editorial text-2xl font-semibold">Tu mesa de escritura está lista</h2>
+            <p className="text-sm text-zinc-600 dark:text-zinc-400 max-w-md">
+              Crea un nuevo escrito para empezar a redactar con guardado automático local incluso sin conexión.
+            </p>
+            <button
+              type="button"
+              onClick={() => void onCreateDoc(null)}
+              className="px-4 py-2 text-xs font-medium text-white bg-[#18181B] dark:bg-zinc-100 dark:text-zinc-900 rounded-lg"
+            >
+              Crear primer escrito
+            </button>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+};

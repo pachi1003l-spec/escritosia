@@ -1,0 +1,6 @@
+{
+  "name": "ESCRITOSIA",
+  "description": "Plataforma literaria para escribir despacio, trabajar sin conexión, sincronizar entre dispositivos e ilustrar obras con inteligencia artificial.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
