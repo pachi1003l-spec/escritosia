@@ -1003,7 +1003,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                     : activeDoc.formatting.measure === 'narrow'
                       ? 'max-w-xl'
                       : 'max-w-2xl'
-                } bg-white/95 dark:bg-zinc-900/95 rounded-2xl p-6 sm:p-10 border border-[#D6C8AF] dark:border-zinc-800 shadow-sm`}
+                } bg-[#FAF4E8]/95 dark:bg-zinc-900/95 rounded-2xl p-6 sm:p-10 border border-[#D6C8AF] dark:border-zinc-800 shadow-sm`}
               >
                 {isLockedCloudOnly ? (
                   <div className="py-12 text-center space-y-4">

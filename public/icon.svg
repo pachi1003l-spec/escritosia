@@ -1,7 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
-  <rect width="512" height="512" rx="96" fill="#FAF9F6" />
-  <rect x="28" y="28" width="456" height="456" rx="72" stroke="#18181B" stroke-width="12" />
-  <path d="M164 136H348V176H208V236H324V276H208V336H352V376H164V136Z" fill="#18181B" />
-  <path d="M352 136L376 112L392 128L368 152L352 136Z" fill="#1E40AF" />
-  <line x1="164" y1="406" x2="352" y2="406" stroke="#1E40AF" stroke-width="10" stroke-linecap="round" />
+  <rect width="512" height="512" rx="112" fill="#E9DFCC" />
+  <rect x="32" y="32" width="448" height="448" rx="88" stroke="#B49A78" stroke-width="8" opacity="0.6" />
+  <!-- Elegant Fountain Pen Nib & Holder Symbol -->
+  <g transform="translate(136, 96)">
+    <!-- Pen body / cap upper -->
+    <path d="M120 20C100 20 84 36 84 56V120H156V56C156 36 140 20 120 20Z" fill="#594536" />
+    <rect x="96" y="110" width="48" height="24" fill="#B49A78" />
+    <!-- Nib shoulder -->
+    <path d="M84 134H156L180 230C180 270 150 300 120 300C90 300 60 270 60 230L84 134Z" fill="#302A26" />
+    <!-- Gold accent on nib -->
+    <path d="M92 144H148L160 210H80L92 144Z" fill="#B49A78" />
+    <!-- Nib slit and breather hole -->
+    <circle cx="120" cy="180" r="8" fill="#F7F2E8" />
+    <line x1="120" y1="188" x2="120" y2="280" stroke="#F7F2E8" stroke-width="4" stroke-linecap="round" />
+    <!-- Ink droplet -->
+    <circle cx="120" cy="305" r="5" fill="#594536" />
+  </g>
 </svg>

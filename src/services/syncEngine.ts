@@ -51,6 +51,10 @@ export async function fetchInitialState(params: {
       clearTimeout(timeoutId);
     }
     if (!res.ok) throw new Error('Error de servidor');
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      throw new Error('Respuesta no JSON del servidor');
+    }
     const server = (await res.json()) as {
       account: AccountProfile;
       documents: LiteraryDocument[];

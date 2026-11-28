@@ -3,6 +3,7 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AccountSafetyHubView, type SafetySubTab} from './components/AccountSafetyHubView';
 import {AIImageStudioModal} from './components/AIImageStudioModal';
 import {AuthGate} from './components/AuthGate';
+import {AppIcon} from './components/BrandAssets';
 import {CommunityHubView} from './components/CommunityHubView';
 import {ConflictResolverModal} from './components/ConflictResolverModal';
 import {EditorWorkspace} from './components/EditorWorkspace';
@@ -155,13 +156,13 @@ export default function App() {
           fetch('/api/auth/me', {headers: {Authorization: `Bearer ${token}`}}),
           fetch('/api/collaborative/docs', {headers: {Authorization: `Bearer ${token}`}}),
         ]);
-        if (meRes.ok) {
+        if (meRes.ok && (meRes.headers.get('content-type') || '').includes('application/json')) {
           const meData = (await meRes.json()) as {user?: AuthUser};
           if (meData.user) {
             setAuthSession((prev) => (prev ? {...prev, user: meData.user!} : prev));
           }
         }
-        if (sharedRes.ok) {
+        if (sharedRes.ok && (sharedRes.headers.get('content-type') || '').includes('application/json')) {
           const sharedData = (await sharedRes.json()) as {documents?: LiteraryDocument[]};
           if (Array.isArray(sharedData.documents)) {
             setSharedDocs(sharedData.documents);
@@ -776,9 +777,10 @@ export default function App() {
         <button
           type="button"
           onClick={() => setActiveTab('editor')}
-          className="font-editorial text-2xl font-bold tracking-tight text-[#18181B] dark:text-[#F4F3EE] whitespace-nowrap shrink-0"
+          className="flex items-center gap-2.5 font-editorial text-2xl font-bold tracking-tight text-[#18181B] dark:text-[#F4F3EE] whitespace-nowrap shrink-0"
         >
-          ESCRITOSIA
+          <AppIcon className="w-7 h-7 rounded-md shadow-sm" />
+          <span>ESCRITOSIA</span>
         </button>
 
         {/* Zone 2: Single-line text navigation links */}
