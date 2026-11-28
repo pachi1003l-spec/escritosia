@@ -5,6 +5,7 @@ import {
   HardDrive,
   History,
   ImagePlus,
+  LogOut,
   Menu,
   Moon,
   Plus,
@@ -28,6 +29,7 @@ import {PWAInstallButton} from './PWAInstallButton';
 import {SyncStatusLabel} from './SyncStatusLabel';
 
 interface EditorWorkspaceProps {
+  authorName: string;
   documents: LiteraryDocument[];
   folders: Folder[];
   images: LibraryImage[];
@@ -47,9 +49,11 @@ interface EditorWorkspaceProps {
   onOpenQuoteCard: () => void;
   onOpenVersionHistory: (tab: 'conflict' | 'history') => void;
   onRetrySync: () => Promise<void>;
+  onSignOut: () => Promise<void>;
 }
 
 export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
+  authorName,
   documents,
   folders,
   images,
@@ -66,6 +70,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   onOpenQuoteCard,
   onOpenVersionHistory,
   onRetrySync,
+  onSignOut,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [folderFilter, setFolderFilter] = useState<string>('all');
@@ -134,13 +139,13 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     <div className="flex flex-col h-full">
       <div className="p-4 border-b border-[#E5E1D8] dark:border-zinc-800 space-y-3">
         <div className="relative">
-          <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Buscar escritos..."
-            className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-950 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
+            className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
           />
         </div>
 
@@ -148,7 +153,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           value={folderFilter}
           onChange={(e) => setFolderFilter(e.target.value)}
           aria-label="Filtrar por carpeta"
-          className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-950"
+          className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100"
         >
           <option value="all">Todas las carpetas ({documents.length})</option>
           {folders.map((f) => (
@@ -161,7 +166,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
       <div className="flex-1 overflow-y-auto divide-y divide-[#E5E1D8]/70 dark:divide-zinc-800/70">
         {filteredDocs.length === 0 ? (
-          <div className="p-6 text-center text-xs text-zinc-500">
+          <div className="p-6 text-center text-xs text-zinc-500 dark:text-zinc-400">
             No se encontraron escritos con ese filtro.
           </div>
         ) : (
@@ -211,15 +216,26 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         )}
       </div>
 
-      <div className="p-4 border-t border-[#E5E1D8] dark:border-zinc-800 space-y-2.5 bg-[#F1EFEA]/50 dark:bg-zinc-950/60">
+      <div className="p-4 border-t border-[#E5E1D8] dark:border-zinc-800 space-y-2.5 bg-[#F1EFEA]/50 dark:bg-zinc-950/80">
         <button
           type="button"
           onClick={() => void onCreateDoc(folderFilter === 'all' ? null : folderFilter)}
-          className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
+          className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>Nuevo borrador</span>
         </button>
+        <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-600 dark:text-zinc-400 pt-1">
+          <span className="truncate">{authorName}</span>
+          <button
+            type="button"
+            onClick={() => void onSignOut()}
+            className="inline-flex items-center gap-1 text-zinc-600 dark:text-zinc-300 hover:text-rose-600 dark:hover:text-rose-400 shrink-0"
+          >
+            <LogOut className="w-3 h-3" />
+            <span>Salir</span>
+          </button>
+        </div>
         <div className="flex items-center justify-center">
           <PWAInstallButton />
         </div>
@@ -239,11 +255,13 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         <div className="fixed inset-0 z-40 lg:hidden flex">
           <div className="w-76 max-w-[85vw] bg-[#F6F4EF] dark:bg-zinc-950 h-full border-r border-[#E5E1D8] dark:border-zinc-800 flex flex-col">
             <div className="px-4 py-3 border-b border-[#E5E1D8] dark:border-zinc-800 flex items-center justify-between">
-              <span className="font-editorial text-lg font-semibold">Tus escritos</span>
+              <span className="font-editorial text-lg font-semibold text-[#18181B] dark:text-zinc-100">
+                Tus escritos
+              </span>
               <button
                 type="button"
                 onClick={() => setMobileSidebarOpen(false)}
-                className="p-1.5 rounded-lg"
+                className="p-1.5 rounded-lg text-zinc-600 dark:text-zinc-300"
                 aria-label="Cerrar lista"
               >
                 <X className="w-4 h-4" />
@@ -261,7 +279,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       )}
 
       {/* Main Editor Canvas */}
-      <main className="flex-1 relative flex flex-col overflow-y-auto">
+      <main className="flex-1 relative flex flex-col overflow-y-auto bg-[#FAF9F6] dark:bg-[#111214]">
         {backgroundImage && (
           <div className="pointer-events-none fixed inset-0 z-0 opacity-20 dark:opacity-15">
             <img
@@ -276,12 +294,12 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         {activeDoc ? (
           <div className="relative z-10 flex-1 flex flex-col">
             {/* Compact Editor Toolbar */}
-            <div className="border-b border-[#E5E1D8] dark:border-zinc-800 bg-[#FAF9F6]/90 dark:bg-[#111214]/90 backdrop-blur-sm px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="border-b border-[#E5E1D8] dark:border-zinc-800 bg-[#FAF9F6]/95 dark:bg-[#111214]/95 backdrop-blur-sm px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setMobileSidebarOpen(true)}
-                  className="lg:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[#D8D3C8] dark:border-zinc-700 rounded-lg"
+                  className="lg:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 rounded-lg"
                 >
                   <Menu className="w-3.5 h-3.5" />
                   <span>Escritos</span>
@@ -295,7 +313,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                     })
                   }
                   aria-label="Carpeta del escrito"
-                  className="px-2.5 py-1.5 text-xs rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 max-w-[160px]"
+                  className="px-2.5 py-1.5 text-xs rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 max-w-[160px]"
                 >
                   <option value="">Sin carpeta</option>
                   {folders.map((f) => (
@@ -330,7 +348,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                   </button>
                 </div>
 
-                <div className="hidden sm:flex items-center gap-1 border border-[#D8D3C8] dark:border-zinc-700 rounded-lg px-2 py-1 text-xs">
+                <div className="hidden sm:flex items-center gap-1 border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 rounded-lg px-2 py-1 text-xs">
                   <button
                     type="button"
                     onClick={() =>
@@ -338,12 +356,12 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                         fontSize: Math.max(15, activeDoc.formatting.fontSize - 1),
                       })
                     }
-                    className="px-1.5 hover:text-[#1E40AF]"
+                    className="px-1.5 hover:text-[#1E40AF] dark:hover:text-blue-400"
                     title="Reducir tamaño"
                   >
                     A-
                   </button>
-                  <span className="font-metrics text-[11px] text-zinc-500">
+                  <span className="font-metrics text-[11px] text-zinc-500 dark:text-zinc-400">
                     {activeDoc.formatting.fontSize}
                   </span>
                   <button
@@ -353,7 +371,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                         fontSize: Math.min(24, activeDoc.formatting.fontSize + 1),
                       })
                     }
-                    className="px-1.5 hover:text-[#1E40AF]"
+                    className="px-1.5 hover:text-[#1E40AF] dark:hover:text-blue-400"
                     title="Aumentar tamaño"
                   >
                     A+
@@ -364,7 +382,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                   value={String(activeDoc.formatting.lineHeight)}
                   onChange={(e) => updateFormatting({lineHeight: Number(e.target.value)})}
                   aria-label="Interlineado"
-                  className="hidden md:block px-2 py-1.5 text-xs rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 font-metrics"
+                  className="hidden md:block px-2 py-1.5 text-xs rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 font-metrics"
                 >
                   <option value="1.5">Interlineado 1.5</option>
                   <option value="1.75">Interlineado 1.75</option>
@@ -385,7 +403,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={onOpenQuoteCard}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[#D8D3C8] dark:border-zinc-700 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 whitespace-nowrap"
                 >
                   <Quote className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Tarjeta de cita</span>
@@ -394,7 +412,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenVersionHistory(activeDoc.conflictRemote ? 'conflict' : 'history')}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[#D8D3C8] dark:border-zinc-700 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 whitespace-nowrap"
                 >
                   <History className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Versiones</span>
@@ -406,7 +424,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border rounded-lg transition whitespace-nowrap ${
                     activeDoc.downloadedOffline
                       ? 'border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30'
-                      : 'border-[#D8D3C8] dark:border-zinc-700 text-zinc-700 dark:text-zinc-300'
+                      : 'border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300'
                   }`}
                   title="Disponibilidad sin conexión"
                 >
@@ -419,9 +437,9 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={onToggleDarkMode}
-                  className="p-1.5 border border-[#D8D3C8] dark:border-zinc-700 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
-                  aria-label="Cambiar tema de lectura"
-                  title={darkMode ? 'Modo papel claro' : 'Modo lectura nocturna'}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
+                  aria-label="Cambiar modo oscuro o claro"
+                  title={darkMode ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
                 >
                   {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
                 </button>
@@ -429,7 +447,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={() => void onDeleteDoc(activeDoc.id)}
-                  className="p-1.5 text-zinc-400 hover:text-rose-600 rounded-lg"
+                  className="p-1.5 text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 rounded-lg"
                   aria-label="Eliminar escrito"
                   title="Eliminar escrito"
                 >
@@ -467,11 +485,11 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                     : activeDoc.formatting.measure === 'narrow'
                       ? 'max-w-xl'
                       : 'max-w-2xl'
-                } bg-[#FAF9F6]/92 dark:bg-[#111214]/92 rounded-2xl p-6 sm:p-10 border border-[#E5E1D8]/80 dark:border-zinc-800/80`}
+                } bg-white/95 dark:bg-zinc-900/95 rounded-2xl p-6 sm:p-10 border border-[#E5E1D8] dark:border-zinc-800 shadow-sm`}
               >
                 {isLockedCloudOnly ? (
                   <div className="py-12 text-center space-y-4">
-                    <div className="w-12 h-12 mx-auto rounded-full bg-[#F1EFEA] dark:bg-zinc-800 flex items-center justify-center text-zinc-500">
+                    <div className="w-12 h-12 mx-auto rounded-full bg-[#F1EFEA] dark:bg-zinc-800 flex items-center justify-center text-zinc-500 dark:text-zinc-400">
                       {isOnline ? <Download className="w-5 h-5" /> : <WifiOff className="w-5 h-5" />}
                     </div>
                     <h2 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
@@ -507,7 +525,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                           <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
                             Portada de la obra {coverImage.aiGenerated ? '· Generada con IA' : ''}
                           </span>
-                          <p className="text-xs text-zinc-600 dark:text-zinc-400">
+                          <p className="text-xs text-zinc-600 dark:text-zinc-300">
                             {coverImage.title}
                           </p>
                           <div className="flex items-center gap-3 pt-1">
@@ -533,7 +551,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                     )}
 
                     {!coverImage && backgroundImage && (
-                      <div className="flex items-center justify-between text-xs text-zinc-500 pb-2 border-b border-[#E5E1D8] dark:border-zinc-800">
+                      <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 pb-2 border-b border-[#E5E1D8] dark:border-zinc-800">
                         <span>Fondo activo: {backgroundImage.title}</span>
                         <button
                           type="button"
@@ -550,7 +568,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                       value={activeDoc.title}
                       onChange={(e) => onUpdateDoc(activeDoc.id, {title: e.target.value})}
                       placeholder="Título del escrito..."
-                      className="w-full bg-transparent font-editorial text-3xl sm:text-4xl font-semibold text-[#18181B] dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
+                      className="w-full bg-transparent font-editorial text-3xl sm:text-4xl font-semibold text-[#18181B] dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
                     />
 
                     <textarea
@@ -566,10 +584,9 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                         fontSize: `${activeDoc.formatting.fontSize}px`,
                         lineHeight: activeDoc.formatting.lineHeight,
                       }}
-                      className="w-full bg-transparent text-[#18181B] dark:text-zinc-200 placeholder:text-zinc-400 focus:outline-none resize-y min-h-[320px]"
+                      className="w-full bg-transparent text-[#18181B] dark:text-zinc-200 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none resize-y min-h-[320px]"
                     />
 
-                    {/* Embedded Figures inside the active document (24.5) */}
                     {activeDoc.embeddedImages.length > 0 && (
                       <div className="pt-6 border-t border-[#E5E1D8] dark:border-zinc-800 space-y-6">
                         <h3 className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
@@ -594,7 +611,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                             return (
                               <figure
                                 key={fig.id}
-                                className={`${widthClass} ${alignClass} rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-white dark:bg-zinc-950 p-3 space-y-2.5`}
+                                className={`${widthClass} ${alignClass} rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-[#FAF9F6] dark:bg-zinc-950 p-3 space-y-2.5`}
                               >
                                 <img
                                   src={fig.url}
@@ -615,7 +632,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                                         })
                                       }
                                       aria-label="Tamaño de ilustración"
-                                      className="rounded border border-[#D8D3C8] dark:border-zinc-700 bg-transparent px-1.5 py-0.5 text-[11px]"
+                                      className="rounded border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 px-1.5 py-0.5 text-[11px]"
                                     >
                                       <option value="small">Pequeña</option>
                                       <option value="medium">Mediana</option>
@@ -629,7 +646,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                                         })
                                       }
                                       aria-label="Posición de ilustración"
-                                      className="rounded border border-[#D8D3C8] dark:border-zinc-700 bg-transparent px-1.5 py-0.5 text-[11px]"
+                                      className="rounded border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 px-1.5 py-0.5 text-[11px]"
                                     >
                                       <option value="left">Izquierda</option>
                                       <option value="center">Centro</option>
@@ -638,7 +655,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => removeEmbeddedImage(fig.id)}
-                                      className="px-1.5 py-0.5 text-rose-600 hover:underline"
+                                      className="px-1.5 py-0.5 text-rose-600 dark:text-rose-400 hover:underline"
                                     >
                                       Quitar
                                     </button>
@@ -651,7 +668,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                                     updateEmbeddedImage(fig.id, {caption: e.target.value})
                                   }
                                   placeholder="Pie de ilustración opcional..."
-                                  className="w-full text-xs text-zinc-600 dark:text-zinc-300 bg-transparent border-t border-[#E5E1D8]/60 dark:border-zinc-800 pt-2 focus:outline-none"
+                                  className="w-full text-xs text-zinc-600 dark:text-zinc-300 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 bg-transparent border-t border-[#E5E1D8]/60 dark:border-zinc-800 pt-2 focus:outline-none"
                                 />
                               </figure>
                             );
@@ -665,7 +682,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             </div>
 
             {/* Quiet Status Footer */}
-            <footer className="border-t border-[#E5E1D8] dark:border-zinc-800 bg-[#FAF9F6]/90 dark:bg-[#111214]/90 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-500 dark:text-zinc-400">
+            <footer className="border-t border-[#E5E1D8] dark:border-zinc-800 bg-[#FAF9F6]/95 dark:bg-[#111214]/95 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-500 dark:text-zinc-400">
               <div className="flex flex-wrap items-center gap-3 font-metrics">
                 <span>{stats.words} palabras</span>
                 <span aria-hidden="true">·</span>
@@ -694,8 +711,10 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           </div>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
-            <BookOpen className="w-10 h-10 text-zinc-400" />
-            <h2 className="font-editorial text-2xl font-semibold">Tu mesa de escritura está lista</h2>
+            <BookOpen className="w-10 h-10 text-zinc-400 dark:text-zinc-600" />
+            <h2 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
+              Tu mesa de escritura está lista
+            </h2>
             <p className="text-sm text-zinc-600 dark:text-zinc-400 max-w-md">
               Crea un nuevo escrito para empezar a redactar con guardado automático local incluso sin conexión.
             </p>

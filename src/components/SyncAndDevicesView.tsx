@@ -3,9 +3,12 @@ import {
   Check,
   HardDrive,
   Laptop,
+  LogOut,
+  Moon,
   RefreshCw,
   Shield,
   Sliders,
+  Sun,
   Trash2,
   Wifi,
   WifiOff,
@@ -21,10 +24,13 @@ import {PWAInstallButton} from './PWAInstallButton';
 import {SyncStatusLabel} from './SyncStatusLabel';
 
 interface SyncAndDevicesViewProps {
+  authToken: string;
   account: AccountProfile;
   documents: LiteraryDocument[];
   deviceId: string;
   deviceName: string;
+  darkMode: boolean;
+  onToggleDarkMode: () => void;
   onChangeDeviceName: (name: string) => Promise<void>;
   browserOnline: boolean;
   simulatedOffline: boolean;
@@ -37,13 +43,17 @@ interface SyncAndDevicesViewProps {
   onOpenConflictModal: (doc: LiteraryDocument) => void;
   onToggleDocOffline: (docId: string) => Promise<void>;
   onPurgeLocalVault: () => Promise<void>;
+  onSignOut: (purgeLocal: boolean) => Promise<void>;
 }
 
 export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
+  authToken,
   account,
   documents,
   deviceId,
   deviceName,
+  darkMode,
+  onToggleDarkMode,
   onChangeDeviceName,
   browserOnline,
   simulatedOffline,
@@ -56,6 +66,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
   onOpenConflictModal,
   onToggleDocOffline,
   onPurgeLocalVault,
+  onSignOut,
 }) => {
   const [editingDevice, setEditingDevice] = useState(deviceName);
   const [simDocId, setSimDocId] = useState(documents[0]?.id ?? '');
@@ -70,14 +81,24 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
   const effectivelyOnline = browserOnline && !simulatedOffline;
 
   useEffect(() => {
-    if (!effectivelyOnline) return;
-    fetch('/api/images/config')
-      .then((r) => r.json())
-      .then((data: ImageGenerationConfig) => setImgConfig(data))
+    if (!simDocId && documents[0]?.id) {
+      setSimDocId(documents[0].id);
+    }
+  }, [documents, simDocId]);
+
+  useEffect(() => {
+    if (!effectivelyOnline || !authToken) return;
+    fetch('/api/images/config', {
+      headers: {Authorization: `Bearer ${authToken}`},
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: ImageGenerationConfig | null) => {
+        if (data) setImgConfig(data);
+      })
       .catch(() => {
         // Ignore when offline
       });
-  }, [effectivelyOnline]);
+  }, [effectivelyOnline, authToken]);
 
   const handleSaveConfig = async (
     activeProviderId: ImageProviderInfo['id'],
@@ -88,7 +109,10 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
     try {
       const res = await fetch('/api/images/config', {
         method: 'PUT',
-        headers: {'Content-Type': 'application/json'},
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify({activeProviderId, dailyLimit}),
       });
       if (res.ok) {
@@ -109,21 +133,30 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E5E1D8] dark:border-zinc-800 pb-6">
         <div>
           <h1 className="font-editorial text-3xl sm:text-4xl font-semibold text-[#18181B] dark:text-zinc-100">
-            Sincronización, sin conexión y dispositivos
+            Sincronización, cuenta y dispositivos
           </h1>
           <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-            Cuenta de {account.authorName} · {account.email} · {account.planLabel}
+            Sesión privada de {account.authorName} · {account.email} · {account.planLabel}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 shrink-0">
           <button
             type="button"
+            onClick={onToggleDarkMode}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
+          >
+            {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            <span>{darkMode ? 'Modo claro' : 'Modo oscuro'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onToggleSimulatedOffline}
             className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border transition whitespace-nowrap ${
               simulatedOffline
                 ? 'border-amber-400 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200'
-                : 'border-[#D8D3C8] dark:border-zinc-700 hover:bg-[#F1EFEA] dark:hover:bg-zinc-800'
+                : 'border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 hover:bg-[#F1EFEA] dark:hover:bg-zinc-800'
             }`}
           >
             {simulatedOffline ? <WifiOff className="w-3.5 h-3.5" /> : <Wifi className="w-3.5 h-3.5" />}
@@ -167,7 +200,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
                   <p className="text-sm font-medium text-[#18181B] dark:text-zinc-100">
                     {doc.title || 'Sin título'}
                   </p>
-                  <p className="text-xs text-zinc-500">
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
                     Modificado localmente y también desde {doc.conflictRemote?.deviceName ?? 'otro dispositivo'}
                   </p>
                 </div>
@@ -203,7 +236,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
           <p className="text-xs text-zinc-600 dark:text-zinc-400">
             {effectivelyOnline
               ? 'La sincronización automática se activa al guardar cambios.'
-              : 'Los cambios se almacenan de forma segura en IndexedDB.'}
+              : 'Los cambios se almacenan de forma privada en este dispositivo.'}
           </p>
         </div>
 
@@ -229,12 +262,12 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
               type="text"
               value={editingDevice}
               onChange={(e) => setEditingDevice(e.target.value)}
-              className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 px-2.5 py-1.5 text-xs"
+              className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 text-[#18181B] dark:text-zinc-100 px-2.5 py-1.5 text-xs"
             />
             <button
               type="button"
               onClick={() => void onChangeDeviceName(editingDevice)}
-              className="px-3 py-1.5 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 shrink-0"
+              className="px-3 py-1.5 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 shrink-0"
             >
               Guardar
             </button>
@@ -251,7 +284,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
             <h2 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
               Disponibilidad sin conexión
             </h2>
-            <span className="text-xs font-metrics text-zinc-500">
+            <span className="text-xs font-metrics text-zinc-500 dark:text-zinc-400">
               {offlineReadyDocs.length} locales · {cloudOnlyDocs.length} solo en línea
             </span>
           </div>
@@ -266,7 +299,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
                   <p className="text-sm font-medium text-[#18181B] dark:text-zinc-100 truncate">
                     {doc.title || 'Sin título'}
                   </p>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
                     <SyncStatusLabel status={doc.syncStatus} compact />
                     <span aria-hidden="true">·</span>
                     <span>
@@ -279,7 +312,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
                 <button
                   type="button"
                   onClick={() => void onToggleDocOffline(doc.id)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
                 >
                   <HardDrive className="w-3.5 h-3.5" />
                   <span>{doc.downloadedOffline ? 'Quitar local' : 'Descargar offline'}</span>
@@ -297,7 +330,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
             </h2>
           </div>
           <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
-            Para comprobar la resolución de conflictos: 1) Activa <strong>Simular desconexión</strong>, 2) edita este escrito sin conexión y 3) registra aquí una edición remota (o hazla antes de desconectarte) para comparar ambas versiones al reconectar.
+            Para comprobar la resolución de conflictos: 1) Activa <strong>Simular desconexión</strong>, 2) edita un escrito sin conexión y 3) registra aquí una edición remota (o hazla antes de desconectarte) para comparar ambas versiones al reconectar.
           </p>
 
           <div className="space-y-3">
@@ -308,7 +341,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
               <select
                 value={simDocId}
                 onChange={(e) => setSimDocId(e.target.value)}
-                className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 px-3 py-2 text-xs"
+                className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 text-[#18181B] dark:text-zinc-100 px-3 py-2 text-xs"
               >
                 {documents.map((d) => (
                   <option key={d.id} value={d.id}>
@@ -325,7 +358,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
                 type="text"
                 value={simDevice}
                 onChange={(e) => setSimDevice(e.target.value)}
-                className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 px-3 py-2 text-xs"
+                className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 text-[#18181B] dark:text-zinc-100 px-3 py-2 text-xs"
               />
             </div>
             <div>
@@ -336,7 +369,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
                 rows={2}
                 value={simText}
                 onChange={(e) => setSimText(e.target.value)}
-                className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 px-3 py-2 text-xs"
+                className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 text-[#18181B] dark:text-zinc-100 px-3 py-2 text-xs"
               />
             </div>
 
@@ -354,7 +387,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
                   `El servidor registró una nueva versión desde «${simDevice}». Edita el mismo escrito localmente y sincroniza para ver la comparación de conflicto.`
                 );
               }}
-              className="px-4 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 disabled:opacity-50"
+              className="px-4 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 disabled:opacity-50"
             >
               Registrar cambio remoto en servidor
             </button>
@@ -371,7 +404,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
             </h2>
           </div>
           <p className="text-xs text-zinc-600 dark:text-zinc-400">
-            Todas las claves y llamadas de IA se ejecutan exclusivamente en el servidor. Puedes cambiar de proveedor o ajustar tu límite diario sin reconstruir la aplicación.
+            Todas las claves y llamadas de IA se ejecutan exclusivamente en el servidor bajo tu cuenta autenticada.
           </p>
 
           {imgConfig ? (
@@ -382,7 +415,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
                     key={prov.id}
                     className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition ${
                       imgConfig.activeProviderId === prov.id
-                        ? 'border-[#1E40AF] bg-[#1E40AF]/5'
+                        ? 'border-[#1E40AF] bg-[#1E40AF]/5 dark:bg-blue-950/30'
                         : 'border-[#E5E1D8] dark:border-zinc-800'
                     }`}
                   >
@@ -399,7 +432,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
                         {prov.name}
                       </p>
                       <p className="text-zinc-600 dark:text-zinc-400 mt-0.5">{prov.description}</p>
-                      <p className="text-[11px] font-metrics text-zinc-500 mt-1">
+                      <p className="text-[11px] font-metrics text-zinc-500 dark:text-zinc-400 mt-1">
                         Costo: {prov.creditCostPerImage} crédito(s) ·{' '}
                         {prov.configured ? 'Configurado en servidor' : 'Requiere variable en servidor'}
                       </p>
@@ -425,12 +458,12 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
                       Number(e.target.value) || 15
                     )
                   }
-                  className="w-20 rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 px-2.5 py-1.5 text-xs font-metrics text-right"
+                  className="w-20 rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 text-[#18181B] dark:text-zinc-100 px-2.5 py-1.5 text-xs font-metrics text-right"
                 />
               </div>
             </div>
           ) : (
-            <p className="text-xs text-zinc-500">
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
               Conéctate para administrar el proveedor y los límites diarios del servidor.
             </p>
           )}
@@ -440,21 +473,38 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
           <div className="flex items-center gap-2">
             <Shield className="w-5 h-5 text-[#1E40AF] dark:text-blue-400" />
             <h2 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
-              Privacidad y compatibilidad multiplataforma
+              Privacidad de sesión y cierre seguro
             </h2>
           </div>
           <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
-            Compatible como aplicación web progresiva instalable en Windows, macOS, Android, iOS e iPadOS. Si utilizas un equipo compartido, puedes vaciar la bóveda local al terminar tu sesión.
+            Tu espacio local está aislado únicamente para tu cuenta. Si utilizas un equipo compartido, cierra sesión y limpia las copias locales para proteger tu privacidad.
           </p>
 
-          <div className="pt-2">
+          <div className="flex flex-wrap items-center gap-2.5 pt-2">
             <button
               type="button"
-              onClick={() => void onPurgeLocalVault()}
+              onClick={() => void onSignOut(false)}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Cerrar sesión</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void onSignOut(true)}
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-900 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/30"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>Limpiar copias locales privadas en este dispositivo</span>
+              <span>Cerrar sesión y borrar datos locales</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void onPurgeLocalVault()}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400"
+            >
+              <span>Solo limpiar caché local</span>
             </button>
           </div>
         </section>

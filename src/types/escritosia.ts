@@ -116,6 +116,12 @@ export interface LibraryImage {
   syncStatus: SyncStatus;
 }
 
+export interface AuthUser {
+  id: string;
+  authorName: string;
+  email: string;
+}
+
 export interface AccountProfile {
   authorName: string;
   email: string;

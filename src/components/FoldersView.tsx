@@ -3,6 +3,8 @@ import {
   HardDrive,
   Image as ImageIcon,
   ImagePlus,
+  Moon,
+  Sun,
   Trash2,
   WifiOff,
 } from 'lucide-react';
@@ -14,6 +16,8 @@ interface FoldersViewProps {
   folders: Folder[];
   documents: LiteraryDocument[];
   images: LibraryImage[];
+  darkMode: boolean;
+  onToggleDarkMode: () => void;
   onCreateFolder: (name: string, description: string) => Promise<void>;
   onDeleteFolder: (folderId: string) => Promise<void>;
   onToggleFolderOffline: (folderId: string) => Promise<void>;
@@ -26,6 +30,8 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
   folders,
   documents,
   images,
+  darkMode,
+  onToggleDarkMode,
   onCreateFolder,
   onDeleteFolder,
   onToggleFolderOffline,
@@ -53,9 +59,18 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
             Carpetas y colecciones
           </h1>
           <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400 max-w-2xl">
-            Organiza tus obras, asigna portadas propias o generadas con IA y elige qué colecciones permanecen descargadas sin conexión.
+            Organiza tus obras privadas, asigna portadas propias o generadas con IA y elige qué colecciones permanecen descargadas sin conexión.
           </p>
         </div>
+
+        <button
+          type="button"
+          onClick={onToggleDarkMode}
+          className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 shrink-0"
+        >
+          {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+          <span>{darkMode ? 'Modo claro' : 'Modo oscuro'}</span>
+        </button>
       </div>
 
       <form
@@ -71,7 +86,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             placeholder="Ej.: Novela de invierno"
-            className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 px-3 py-2 text-sm"
+            className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500"
           />
         </div>
         <div className="md:col-span-5">
@@ -83,7 +98,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
             value={newDesc}
             onChange={(e) => setNewDesc(e.target.value)}
             placeholder="Capítulos iniciales, bocetos y notas"
-            className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 px-3 py-2 text-sm"
+            className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500"
           />
         </div>
         <div className="md:col-span-3">
@@ -116,7 +131,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <div className="w-full h-full flex items-center justify-center text-zinc-400">
+                  <div className="w-full h-full flex items-center justify-center text-zinc-400 dark:text-zinc-600">
                     <ImageIcon className="w-8 h-8" />
                   </div>
                 )}
@@ -160,12 +175,12 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onOpenFolderInEditor(doc.id)}
-                            className="w-full py-2 text-left flex items-center justify-between gap-3 hover:text-[#1E40AF] dark:hover:text-blue-400 transition"
+                            className="w-full py-2 text-left flex items-center justify-between gap-3 text-[#18181B] dark:text-zinc-100 hover:text-[#1E40AF] dark:hover:text-blue-400 transition"
                           >
                             <span className="text-sm truncate font-medium">
                               {doc.title || 'Sin título'}
                             </span>
-                            <span className="text-[11px] font-metrics text-zinc-500 shrink-0">
+                            <span className="text-[11px] font-metrics text-zinc-500 dark:text-zinc-400 shrink-0">
                               {doc.downloadedOffline ? 'Local' : 'En línea'}
                             </span>
                           </button>
@@ -173,7 +188,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                       ))}
                     </ul>
                   ) : (
-                    <p className="text-xs text-zinc-500 py-2">
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 py-2">
                       Aún no hay escritos asignados a esta carpeta.
                     </p>
                   )}
@@ -192,7 +207,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                               await onAssignFolderCoverFromLibrary(folder.id, img.id);
                               setPickingCoverFolderId(null);
                             }}
-                            className="aspect-square rounded-md overflow-hidden border border-[#D8D3C8] hover:border-[#1E40AF]"
+                            className="aspect-square rounded-md overflow-hidden border border-[#D8D3C8] dark:border-zinc-700 hover:border-[#1E40AF]"
                           >
                             <img
                               src={img.url}
@@ -222,14 +237,14 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                       onClick={() =>
                         setPickingCoverFolderId((curr) => (curr === folder.id ? null : folder.id))
                       }
-                      className="px-3 py-1.5 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 whitespace-nowrap"
+                      className="px-3 py-1.5 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 whitespace-nowrap"
                     >
                       Elegir portada
                     </button>
                     <button
                       type="button"
                       onClick={() => void onToggleFolderOffline(folder.id)}
-                      className="px-3 py-1.5 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 whitespace-nowrap"
+                      className="px-3 py-1.5 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 whitespace-nowrap"
                     >
                       {folder.downloadedOffline ? 'Quitar de offline' : 'Descargar offline'}
                     </button>
@@ -238,7 +253,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                   <button
                     type="button"
                     onClick={() => void onDeleteFolder(folder.id)}
-                    className="p-2 text-zinc-400 hover:text-rose-600 rounded-lg"
+                    className="p-2 text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 rounded-lg"
                     title="Eliminar carpeta"
                     aria-label="Eliminar carpeta"
                   >

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type {
@@ -9,8 +10,17 @@ import type {
   SyncPushRequest,
   SyncPushResponse,
 } from '../src/types/escritosia.ts';
+import {hashPassword, verifyPassword} from './auth.ts';
 
-interface ServerDatabase {
+export interface StoredUser {
+  id: string;
+  authorName: string;
+  email: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
+interface UserWorkspace {
   account: AccountProfile;
   documents: LiteraryDocument[];
   folders: Folder[];
@@ -23,6 +33,11 @@ interface ServerDatabase {
   };
 }
 
+interface ServerDatabase {
+  users: StoredUser[];
+  workspaces: Record<string, UserWorkspace>;
+}
+
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const DB_PATH = path.join(DATA_DIR, 'escritosia-server-db.json');
 
@@ -30,93 +45,22 @@ function todayKey(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-function createSeedDatabase(): ServerDatabase {
+function createEmptyPrivateWorkspace(user: {
+  authorName: string;
+  email: string;
+}): UserWorkspace {
   const now = new Date().toISOString();
 
   const folders: Folder[] = [
     {
-      id: 'folder-relatos',
-      name: 'Relatos de otoño',
-      description: 'Prosa breve, memorias urbanas y apuntes nocturnos.',
-      coverImageId: 'img-cover-tranvia',
+      id: `folder-${crypto.randomUUID().slice(0, 8)}`,
+      name: 'Borradores privados',
+      description: 'Espacio inicial reservado exclusivamente para tus escritos.',
+      coverImageId: null,
       downloadedOffline: true,
       version: 1,
       baseVersion: 1,
       updatedAt: now,
-      syncStatus: 'synced',
-    },
-    {
-      id: 'folder-poesia',
-      name: 'Poesía y fragmentos',
-      description: 'Verso libre, cuadernos de viaje y citas literarias.',
-      coverImageId: 'img-folder-poesia',
-      downloadedOffline: true,
-      version: 1,
-      baseVersion: 1,
-      updatedAt: now,
-      syncStatus: 'synced',
-    },
-  ];
-
-  const images: LibraryImage[] = [
-    {
-      id: 'img-cover-lluvia',
-      title: 'Ventana bajo la lluvia',
-      url: '/src/assets/images/cover_lluvia_ventana_1795840620506.jpg',
-      source: 'editorial',
-      prompt: 'Una persona sentada frente a una ventana mientras llueve con iluminación tenue',
-      style: 'acuarela',
-      aspectRatio: '3:4',
-      aiGenerated: true,
-      providerLabel: 'Edición inicial ESCRITOSIA',
-      downloadedOffline: true,
-      associatedDocIds: ['doc-cartas-ventana'],
-      createdAt: now,
-      syncStatus: 'synced',
-    },
-    {
-      id: 'img-cover-bosque',
-      title: 'Cuaderno de bruma y cedro',
-      url: '/src/assets/images/cover_bosque_niebla_1795840620073.jpg',
-      source: 'editorial',
-      prompt: 'Cedros altos entre la niebla matinal sobre un lago quieto',
-      style: 'minimalista',
-      aspectRatio: '3:4',
-      aiGenerated: true,
-      providerLabel: 'Edición inicial ESCRITOSIA',
-      downloadedOffline: true,
-      associatedDocIds: ['doc-bruma-cedro'],
-      createdAt: now,
-      syncStatus: 'synced',
-    },
-    {
-      id: 'img-cover-tranvia',
-      title: 'Último tranvía nocturno',
-      url: '/src/assets/images/cover_tranvia_nocturno_1795840620330.jpg',
-      source: 'editorial',
-      prompt: 'Tranvía clásico avanzando por calles empedradas bajo farolas de medianoche',
-      style: 'cinematografico',
-      aspectRatio: '3:4',
-      aiGenerated: true,
-      providerLabel: 'Edición inicial ESCRITOSIA',
-      downloadedOffline: true,
-      associatedDocIds: ['doc-archivo-nube'],
-      createdAt: now,
-      syncStatus: 'synced',
-    },
-    {
-      id: 'img-folder-poesia',
-      title: 'Mesa de poesía y pluma',
-      url: '/src/assets/images/folder_poesia_atelier_1795840621275.jpg',
-      source: 'editorial',
-      prompt: 'Cuaderno de lino abierto con pluma estilográfica sobre piedra marfil',
-      style: 'realista',
-      aspectRatio: '16:9',
-      aiGenerated: true,
-      providerLabel: 'Edición inicial ESCRITOSIA',
-      downloadedOffline: true,
-      associatedDocIds: [],
-      createdAt: now,
       syncStatus: 'synced',
     },
   ];
@@ -128,113 +72,72 @@ function createSeedDatabase(): ServerDatabase {
     measure: 'standard' as const,
   };
 
+  const firstDocId = `doc-${crypto.randomUUID().slice(0, 8)}`;
+  const welcomeContent =
+    'Este cuaderno pertenece exclusivamente a tu cuenta privada.\n\nTodo lo que escribas aquí se guarda primero en tu dispositivo para trabajar sin conexión y se sincroniza de forma privada únicamente cuando inicias sesión.';
+
   const documents: LiteraryDocument[] = [
     {
-      id: 'doc-cartas-ventana',
-      title: 'Cartas desde la ventana húmeda',
-      content:
-        'La lluvia empezó antes de que terminara el primer párrafo, trazando líneas lentas sobre el vidrio como si también buscara una forma de puntuación.\n\nSobre la mesa, la lámpara encendida dejaba un círculo tibio alrededor del cuaderno. Afuera, la ciudad seguía su ritmo apresurado, pero aquí adentro cada palabra encontraba tiempo para respirar antes de quedar escrita.\n\nEscribir despacio no significa dudar; significa escuchar el peso exacto de lo que permanece incluso cuando se apaga la conexión con el mundo.',
-      folderId: 'folder-relatos',
+      id: firstDocId,
+      title: 'Primer manuscrito',
+      content: welcomeContent,
+      folderId: folders[0].id,
       formatting: defaultFormatting,
-      coverImageId: 'img-cover-lluvia',
+      coverImageId: null,
       backgroundImageId: null,
-      embeddedImages: [
-        {
-          id: 'emb-1',
-          imageId: 'img-cover-lluvia',
-          url: '/src/assets/images/cover_lluvia_ventana_1795840620506.jpg',
-          title: 'Ventana bajo la lluvia',
-          caption: 'Estudio nocturno frente a la avenida mojada.',
-          size: 'medium',
-          align: 'center',
-          aiGenerated: true,
-        },
-      ],
+      embeddedImages: [],
       downloadedOffline: true,
       cloudOnly: false,
       version: 1,
       baseVersion: 1,
       localUpdatedAt: now,
       serverUpdatedAt: now,
-      lastEditedDevice: 'Taller principal',
+      lastEditedDevice: 'Taller inicial',
       syncStatus: 'synced',
       history: [
         {
           version: 1,
-          title: 'Cartas desde la ventana húmeda',
-          content:
-            'La lluvia empezó antes de que terminara el primer párrafo, trazando líneas lentas sobre el vidrio como si también buscara una forma de puntuación.\n\nSobre la mesa, la lámpara encendida dejaba un círculo tibio alrededor del cuaderno. Afuera, la ciudad seguía su ritmo apresurado, pero aquí adentro cada palabra encontraba tiempo para respirar antes de quedar escrita.\n\nEscribir despacio no significa dudar; significa escuchar el peso exacto de lo que permanece incluso cuando se apaga la conexión con el mundo.',
+          title: 'Primer manuscrito',
+          content: welcomeContent,
           formatting: defaultFormatting,
           savedAt: now,
-          deviceName: 'Taller principal',
-          note: 'Versión inicial sincronizada',
+          deviceName: 'Taller inicial',
+          note: 'Creación de cuenta privada',
         },
       ],
     },
+  ];
+
+  const images: LibraryImage[] = [
     {
-      id: 'doc-bruma-cedro',
+      id: `img-editorial-${crypto.randomUUID().slice(0, 6)}`,
+      title: 'Ventana bajo la lluvia',
+      url: '/src/assets/images/cover_lluvia_ventana_1795840620506.jpg',
+      source: 'editorial',
+      prompt: 'Ilustración de cortesía disponible en tu biblioteca personal',
+      style: 'acuarela',
+      aspectRatio: '3:4',
+      aiGenerated: true,
+      providerLabel: 'Colección de cortesía ESCRITOSIA',
+      downloadedOffline: true,
+      associatedDocIds: [],
+      createdAt: now,
+      syncStatus: 'synced',
+    },
+    {
+      id: `img-editorial-${crypto.randomUUID().slice(0, 6)}`,
       title: 'Cuaderno de bruma y cedro',
-      content:
-        'A las seis de la mañana el lago no refleja el cielo: lo recuerda en voz baja.\n\nPrimer apunte: el remo apenas rompe la superficie.\nSegundo apunte: entre los cedros altos, la neblina borra los contornos innecesarios y deja solo lo esencial del paisaje.',
-      folderId: 'folder-poesia',
-      formatting: {
-        ...defaultFormatting,
-        lineHeight: 1.9,
-      },
-      coverImageId: 'img-cover-bosque',
-      backgroundImageId: null,
-      embeddedImages: [],
+      url: '/src/assets/images/cover_bosque_niebla_1795840620073.jpg',
+      source: 'editorial',
+      prompt: 'Paisaje editorial de cortesía',
+      style: 'minimalista',
+      aspectRatio: '3:4',
+      aiGenerated: true,
+      providerLabel: 'Colección de cortesía ESCRITOSIA',
       downloadedOffline: true,
-      cloudOnly: false,
-      version: 1,
-      baseVersion: 1,
-      localUpdatedAt: now,
-      serverUpdatedAt: now,
-      lastEditedDevice: 'Taller principal',
+      associatedDocIds: [],
+      createdAt: now,
       syncStatus: 'synced',
-      history: [
-        {
-          version: 1,
-          title: 'Cuaderno de bruma y cedro',
-          content:
-            'A las seis de la mañana el lago no refleja el cielo: lo recuerda en voz baja.\n\nPrimer apunte: el remo apenas rompe la superficie.\nSegundo apunte: entre los cedros altos, la neblina borra los contornos innecesarios y deja solo lo esencial del paisaje.',
-          formatting: {...defaultFormatting, lineHeight: 1.9},
-          savedAt: now,
-          deviceName: 'Taller principal',
-          note: 'Versión inicial sincronizada',
-        },
-      ],
-    },
-    {
-      id: 'doc-archivo-nube',
-      title: 'Archivo de invierno (solo en servidor)',
-      content:
-        'Este manuscrito extenso permanece archivado en el servidor remoto para ahorrar espacio local. Descárgalo para trabajar sin conexión cuando vayas a viajar.',
-      folderId: 'folder-relatos',
-      formatting: defaultFormatting,
-      coverImageId: 'img-cover-tranvia',
-      backgroundImageId: null,
-      embeddedImages: [],
-      downloadedOffline: false,
-      cloudOnly: true,
-      version: 1,
-      baseVersion: 1,
-      localUpdatedAt: now,
-      serverUpdatedAt: now,
-      lastEditedDevice: 'Archivo remoto',
-      syncStatus: 'synced',
-      history: [
-        {
-          version: 1,
-          title: 'Archivo de invierno (solo en servidor)',
-          content:
-            'Este manuscrito extenso permanece archivado en el servidor remoto para ahorrar espacio local. Descárgalo para trabajar sin conexión cuando vayas a viajar.',
-          formatting: defaultFormatting,
-          savedAt: now,
-          deviceName: 'Archivo remoto',
-          note: 'Respaldo exclusivo en servidor',
-        },
-      ],
     },
   ];
 
@@ -246,9 +149,9 @@ function createSeedDatabase(): ServerDatabase {
 
   return {
     account: {
-      authorName: 'Clara Mendoza',
-      email: 'taller@escritosia.app',
-      planLabel: 'Edición Literaria 3.0',
+      authorName: user.authorName,
+      email: user.email,
+      planLabel: 'Cuenta privada ESCRITOSIA',
       lastSyncAt: now,
     },
     documents,
@@ -268,17 +171,23 @@ function loadDb(): ServerDatabase {
     fs.mkdirSync(DATA_DIR, {recursive: true});
   }
   if (!fs.existsSync(DB_PATH)) {
-    const seed = createSeedDatabase();
-    fs.writeFileSync(DB_PATH, JSON.stringify(seed, null, 2), 'utf-8');
-    return seed;
+    const empty: ServerDatabase = {users: [], workspaces: {}};
+    fs.writeFileSync(DB_PATH, JSON.stringify(empty, null, 2), 'utf-8');
+    return empty;
   }
   try {
     const raw = fs.readFileSync(DB_PATH, 'utf-8');
-    return JSON.parse(raw) as ServerDatabase;
+    const parsed = JSON.parse(raw) as Partial<ServerDatabase>;
+    if (!Array.isArray(parsed.users) || typeof parsed.workspaces !== 'object' || !parsed.workspaces) {
+      const empty: ServerDatabase = {users: [], workspaces: {}};
+      fs.writeFileSync(DB_PATH, JSON.stringify(empty, null, 2), 'utf-8');
+      return empty;
+    }
+    return parsed as ServerDatabase;
   } catch {
-    const seed = createSeedDatabase();
-    fs.writeFileSync(DB_PATH, JSON.stringify(seed, null, 2), 'utf-8');
-    return seed;
+    const empty: ServerDatabase = {users: [], workspaces: {}};
+    fs.writeFileSync(DB_PATH, JSON.stringify(empty, null, 2), 'utf-8');
+    return empty;
   }
 }
 
@@ -289,68 +198,148 @@ function saveDb(db: ServerDatabase): void {
   fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2), 'utf-8');
 }
 
-export function getServerState() {
+function requireUserWorkspace(db: ServerDatabase, userId: string): UserWorkspace {
+  const user = db.users.find((u) => u.id === userId);
+  if (!user) {
+    throw new Error('Cuenta no encontrada o eliminada.');
+  }
+  if (!db.workspaces[userId]) {
+    db.workspaces[userId] = createEmptyPrivateWorkspace(user);
+    saveDb(db);
+  }
+  return db.workspaces[userId];
+}
+
+export function registerUser(params: {
+  authorName: string;
+  email: string;
+  password: string;
+}): {id: string; authorName: string; email: string} {
   const db = loadDb();
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const cleanedName = params.authorName.trim();
+
+  if (db.users.some((u) => u.email === normalizedEmail)) {
+    throw new Error('Ya existe una cuenta registrada con ese correo electrónico.');
+  }
+
+  const userId = `usr-${crypto.randomUUID().slice(0, 12)}`;
+  const newUser: StoredUser = {
+    id: userId,
+    authorName: cleanedName,
+    email: normalizedEmail,
+    passwordHash: hashPassword(params.password),
+    createdAt: new Date().toISOString(),
+  };
+
+  db.users.push(newUser);
+  db.workspaces[userId] = createEmptyPrivateWorkspace({
+    authorName: cleanedName,
+    email: normalizedEmail,
+  });
+  saveDb(db);
+
   return {
-    account: db.account,
-    documents: db.documents,
-    folders: db.folders,
-    images: db.images,
+    id: newUser.id,
+    authorName: newUser.authorName,
+    email: newUser.email,
   };
 }
 
-export function getImageSettings() {
+export function authenticateUser(params: {
+  email: string;
+  password: string;
+}): {id: string; authorName: string; email: string} {
   const db = loadDb();
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const user = db.users.find((u) => u.email === normalizedEmail);
+  if (!user || !verifyPassword(params.password, user.passwordHash)) {
+    throw new Error('Correo electrónico o contraseña incorrectos.');
+  }
+  return {
+    id: user.id,
+    authorName: user.authorName,
+    email: user.email,
+  };
+}
+
+export function userExists(userId: string): boolean {
+  const db = loadDb();
+  return db.users.some((u) => u.id === userId);
+}
+
+export function getServerState(userId: string) {
+  const db = loadDb();
+  const ws = requireUserWorkspace(db, userId);
+  return {
+    account: ws.account,
+    documents: ws.documents,
+    folders: ws.folders,
+    images: ws.images,
+  };
+}
+
+export function getImageSettings(userId: string) {
+  const db = loadDb();
+  const ws = requireUserWorkspace(db, userId);
   const key = todayKey();
   return {
-    activeProviderId: db.imageSettings.activeProviderId,
-    dailyLimit: db.imageSettings.dailyLimit,
+    activeProviderId: ws.imageSettings.activeProviderId,
+    dailyLimit: ws.imageSettings.dailyLimit,
     maxAllowedDailyLimit: 50,
-    usedToday: db.imageSettings.usageByDate[key] ?? 0,
+    usedToday: ws.imageSettings.usageByDate[key] ?? 0,
   };
 }
 
-export function updateImageSettings(patch: {
-  activeProviderId?: ImageProviderInfo['id'];
-  dailyLimit?: number;
-}) {
+export function updateImageSettings(
+  userId: string,
+  patch: {
+    activeProviderId?: ImageProviderInfo['id'];
+    dailyLimit?: number;
+  }
+) {
   const db = loadDb();
+  const ws = requireUserWorkspace(db, userId);
   if (patch.activeProviderId) {
-    db.imageSettings.activeProviderId = patch.activeProviderId;
+    ws.imageSettings.activeProviderId = patch.activeProviderId;
   }
   if (typeof patch.dailyLimit === 'number' && Number.isFinite(patch.dailyLimit)) {
-    db.imageSettings.dailyLimit = Math.max(1, Math.min(50, Math.round(patch.dailyLimit)));
+    ws.imageSettings.dailyLimit = Math.max(1, Math.min(50, Math.round(patch.dailyLimit)));
   }
   saveDb(db);
-  return getImageSettings();
+  return getImageSettings(userId);
 }
 
-export function incrementImageUsage(cost: number): {usedToday: number; dailyLimit: number} {
+export function incrementImageUsage(
+  userId: string,
+  cost: number
+): {usedToday: number; dailyLimit: number} {
   const db = loadDb();
+  const ws = requireUserWorkspace(db, userId);
   const key = todayKey();
-  const current = db.imageSettings.usageByDate[key] ?? 0;
-  db.imageSettings.usageByDate[key] = current + cost;
+  const current = ws.imageSettings.usageByDate[key] ?? 0;
+  ws.imageSettings.usageByDate[key] = current + cost;
   saveDb(db);
   return {
-    usedToday: db.imageSettings.usageByDate[key],
-    dailyLimit: db.imageSettings.dailyLimit,
+    usedToday: ws.imageSettings.usageByDate[key],
+    dailyLimit: ws.imageSettings.dailyLimit,
   };
 }
 
-export function applySyncPush(payload: SyncPushRequest): SyncPushResponse {
+export function applySyncPush(userId: string, payload: SyncPushRequest): SyncPushResponse {
   const db = loadDb();
+  const ws = requireUserWorkspace(db, userId);
   const now = new Date().toISOString();
   const acceptedDocIds: string[] = [];
   const conflicts: SyncPushResponse['conflicts'] = [];
-  const seenSet = new Set(db.processedMutationIds);
+  const seenSet = new Set(ws.processedMutationIds);
 
-  // Folders upsert
   for (const item of payload.folders ?? []) {
     if (seenSet.has(item.mutationId)) continue;
     seenSet.add(item.mutationId);
-    const existingIdx = db.folders.findIndex((f) => f.id === item.folder.id);
+    const existingIdx = ws.folders.findIndex((f) => f.id === item.folder.id);
     if (existingIdx === -1) {
-      db.folders.push({
+      ws.folders.push({
         ...item.folder,
         version: 1,
         baseVersion: 1,
@@ -358,8 +347,8 @@ export function applySyncPush(payload: SyncPushRequest): SyncPushResponse {
         updatedAt: now,
       });
     } else {
-      const current = db.folders[existingIdx];
-      db.folders[existingIdx] = {
+      const current = ws.folders[existingIdx];
+      ws.folders[existingIdx] = {
         ...item.folder,
         version: current.version + 1,
         baseVersion: current.version + 1,
@@ -370,21 +359,20 @@ export function applySyncPush(payload: SyncPushRequest): SyncPushResponse {
   }
 
   for (const folderId of payload.deletedFolderIds ?? []) {
-    db.folders = db.folders.filter((f) => f.id !== folderId);
+    ws.folders = ws.folders.filter((f) => f.id !== folderId);
   }
 
-  // Images upsert (deduplicated by ID)
   for (const item of payload.images ?? []) {
     if (seenSet.has(item.mutationId)) continue;
     seenSet.add(item.mutationId);
-    const existingIdx = db.images.findIndex((img) => img.id === item.image.id);
+    const existingIdx = ws.images.findIndex((img) => img.id === item.image.id);
     if (existingIdx === -1) {
-      db.images.push({
+      ws.images.push({
         ...item.image,
         syncStatus: 'synced',
       });
     } else {
-      db.images[existingIdx] = {
+      ws.images[existingIdx] = {
         ...item.image,
         syncStatus: 'synced',
       };
@@ -392,10 +380,9 @@ export function applySyncPush(payload: SyncPushRequest): SyncPushResponse {
   }
 
   for (const imageId of payload.deletedImageIds ?? []) {
-    db.images = db.images.filter((img) => img.id !== imageId);
+    ws.images = ws.images.filter((img) => img.id !== imageId);
   }
 
-  // Documents upsert with version conflict detection (23.3)
   for (const item of payload.documents ?? []) {
     const incoming = item.doc;
     if (seenSet.has(item.mutationId)) {
@@ -403,7 +390,7 @@ export function applySyncPush(payload: SyncPushRequest): SyncPushResponse {
       continue;
     }
 
-    const existingIdx = db.documents.findIndex((d) => d.id === incoming.id);
+    const existingIdx = ws.documents.findIndex((d) => d.id === incoming.id);
     if (existingIdx === -1) {
       seenSet.add(item.mutationId);
       const nextVersion = 1;
@@ -430,11 +417,10 @@ export function applySyncPush(payload: SyncPushRequest): SyncPushResponse {
                 },
               ],
       };
-      db.documents.unshift(savedDoc);
+      ws.documents.unshift(savedDoc);
       acceptedDocIds.push(incoming.id);
     } else {
-      const serverDoc = db.documents[existingIdx];
-      // Conflict check: server has a newer version than client's baseVersion AND content/title differs
+      const serverDoc = ws.documents[existingIdx];
       const hasDivergence =
         serverDoc.version > incoming.baseVersion &&
         (serverDoc.title !== incoming.title || serverDoc.content !== incoming.content);
@@ -466,7 +452,7 @@ export function applySyncPush(payload: SyncPushRequest): SyncPushResponse {
             note: `Sincronizado desde ${payload.deviceName}`,
           },
         ];
-        db.documents[existingIdx] = {
+        ws.documents[existingIdx] = {
           ...incoming,
           cloudOnly: false,
           version: nextVersion,
@@ -483,11 +469,11 @@ export function applySyncPush(payload: SyncPushRequest): SyncPushResponse {
   }
 
   for (const docId of payload.deletedDocIds ?? []) {
-    db.documents = db.documents.filter((d) => d.id !== docId);
+    ws.documents = ws.documents.filter((d) => d.id !== docId);
   }
 
-  db.account.lastSyncAt = now;
-  db.processedMutationIds = Array.from(seenSet).slice(-500);
+  ws.account.lastSyncAt = now;
+  ws.processedMutationIds = Array.from(seenSet).slice(-500);
   saveDb(db);
 
   return {
@@ -495,34 +481,38 @@ export function applySyncPush(payload: SyncPushRequest): SyncPushResponse {
     acceptedDocIds,
     conflicts,
     serverState: {
-      account: db.account,
-      documents: db.documents,
-      folders: db.folders,
-      images: db.images,
+      account: ws.account,
+      documents: ws.documents,
+      folders: ws.folders,
+      images: ws.images,
     },
   };
 }
 
-export function resolveDocumentConflict(params: {
-  docId: string;
-  resolution: 'keep-local' | 'keep-remote' | 'merge' | 'keep-both';
-  mergedTitle?: string;
-  mergedContent?: string;
-  deviceName: string;
-  localDoc: LiteraryDocument;
-}) {
-  const db = loadDb();
-  const now = new Date().toISOString();
-  const idx = db.documents.findIndex((d) => d.id === params.docId);
-  if (idx === -1) {
-    throw new Error('No se encontró el escrito en el servidor para resolver el conflicto.');
+export function resolveDocumentConflict(
+  userId: string,
+  params: {
+    docId: string;
+    resolution: 'keep-local' | 'keep-remote' | 'merge' | 'keep-both';
+    mergedTitle?: string;
+    mergedContent?: string;
+    deviceName: string;
+    localDoc: LiteraryDocument;
   }
-  const serverDoc = db.documents[idx];
+) {
+  const db = loadDb();
+  const ws = requireUserWorkspace(db, userId);
+  const now = new Date().toISOString();
+  const idx = ws.documents.findIndex((d) => d.id === params.docId);
+  if (idx === -1) {
+    throw new Error('No se encontró el escrito en tu cuenta para resolver el conflicto.');
+  }
+  const serverDoc = ws.documents[idx];
 
   if (params.resolution === 'keep-remote') {
-    db.account.lastSyncAt = now;
+    ws.account.lastSyncAt = now;
     saveDb(db);
-    return {serverState: getServerState()};
+    return {serverState: getServerState(userId)};
   }
 
   if (params.resolution === 'keep-both') {
@@ -549,10 +539,10 @@ export function resolveDocumentConflict(params: {
         },
       ],
     };
-    db.documents.unshift(copyDoc);
-    db.account.lastSyncAt = now;
+    ws.documents.unshift(copyDoc);
+    ws.account.lastSyncAt = now;
     saveDb(db);
-    return {serverState: getServerState()};
+    return {serverState: getServerState(userId)};
   }
 
   const nextVersion = serverDoc.version + 1;
@@ -563,7 +553,7 @@ export function resolveDocumentConflict(params: {
       ? params.mergedContent ?? params.localDoc.content
       : params.localDoc.content;
 
-  db.documents[idx] = {
+  ws.documents[idx] = {
     ...serverDoc,
     ...params.localDoc,
     title: finalTitle,
@@ -591,23 +581,29 @@ export function resolveDocumentConflict(params: {
     ],
   };
 
-  db.account.lastSyncAt = now;
+  ws.account.lastSyncAt = now;
   saveDb(db);
-  return {serverState: getServerState()};
+  return {serverState: getServerState(userId)};
 }
 
-export function simulateRemoteDeviceEdit(docId: string, remoteDeviceName: string, appendedParagraph: string) {
+export function simulateRemoteDeviceEdit(
+  userId: string,
+  docId: string,
+  remoteDeviceName: string,
+  appendedParagraph: string
+) {
   const db = loadDb();
-  const idx = db.documents.findIndex((d) => d.id === docId);
+  const ws = requireUserWorkspace(db, userId);
+  const idx = ws.documents.findIndex((d) => d.id === docId);
   if (idx === -1) {
-    throw new Error('Escrito no encontrado en el servidor.');
+    throw new Error('Escrito no encontrado en tu cuenta.');
   }
   const now = new Date().toISOString();
-  const doc = db.documents[idx];
+  const doc = ws.documents[idx];
   const nextVersion = doc.version + 1;
   const nextContent = `${doc.content.trim()}\n\n${appendedParagraph.trim()}`;
 
-  db.documents[idx] = {
+  ws.documents[idx] = {
     ...doc,
     content: nextContent,
     version: nextVersion,
@@ -629,7 +625,7 @@ export function simulateRemoteDeviceEdit(docId: string, remoteDeviceName: string
       },
     ],
   };
-  db.account.lastSyncAt = now;
+  ws.account.lastSyncAt = now;
   saveDb(db);
-  return db.documents[idx];
+  return ws.documents[idx];
 }

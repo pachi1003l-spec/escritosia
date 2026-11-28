@@ -9,7 +9,11 @@ import type {
 } from '../types/escritosia';
 import {localDb} from './localDb';
 
-export async function fetchInitialState(isEffectivelyOnline: boolean): Promise<{
+export async function fetchInitialState(params: {
+  isEffectivelyOnline: boolean;
+  token: string;
+  fallbackAccount: AccountProfile;
+}): Promise<{
   account: AccountProfile;
   documents: LiteraryDocument[];
   folders: Folder[];
@@ -22,15 +26,9 @@ export async function fetchInitialState(isEffectivelyOnline: boolean): Promise<{
   const localAccount = await localDb.getAccount();
   const queue = await localDb.getSyncQueue();
 
-  // If offline or local vault has pending mutations, prefer local vault first so zero local work is lost
-  if (!isEffectivelyOnline) {
+  if (!params.isEffectivelyOnline) {
     return {
-      account: localAccount ?? {
-        authorName: 'Clara Mendoza',
-        email: 'taller@escritosia.app',
-        planLabel: 'Edición Literaria 3.0',
-        lastSyncAt: null,
-      },
+      account: localAccount ?? params.fallbackAccount,
       documents: localDocs,
       folders: localFolders,
       images: localImages,
@@ -39,7 +37,11 @@ export async function fetchInitialState(isEffectivelyOnline: boolean): Promise<{
   }
 
   try {
-    const res = await fetch('/api/sync/state');
+    const res = await fetch('/api/sync/state', {
+      headers: {
+        Authorization: `Bearer ${params.token}`,
+      },
+    });
     if (!res.ok) throw new Error('Error de servidor');
     const server = (await res.json()) as {
       account: AccountProfile;
@@ -48,7 +50,6 @@ export async function fetchInitialState(isEffectivelyOnline: boolean): Promise<{
       images: LibraryImage[];
     };
 
-    // Preserve any local unsynced documents, offline flags, or conflicts
     if (queue.length > 0 || localDocs.some((d) => d.syncStatus !== 'synced')) {
       return {
         account: localAccount ?? server.account,
@@ -59,7 +60,6 @@ export async function fetchInitialState(isEffectivelyOnline: boolean): Promise<{
       };
     }
 
-    // Merge local downloadedOffline preferences with server state
     const localOfflineMap = new Map(localDocs.map((d) => [d.id, d.downloadedOffline]));
     const mergedDocs = server.documents.map((doc) => {
       const localPin = localOfflineMap.get(doc.id);
@@ -93,12 +93,7 @@ export async function fetchInitialState(isEffectivelyOnline: boolean): Promise<{
     };
   } catch {
     return {
-      account: localAccount ?? {
-        authorName: 'Clara Mendoza',
-        email: 'taller@escritosia.app',
-        planLabel: 'Edición Literaria 3.0',
-        lastSyncAt: null,
-      },
+      account: localAccount ?? params.fallbackAccount,
       documents: localDocs,
       folders: localFolders,
       images: localImages,
@@ -108,6 +103,7 @@ export async function fetchInitialState(isEffectivelyOnline: boolean): Promise<{
 }
 
 export async function runSynchronization(params: {
+  token: string;
   deviceId: string;
   deviceName: string;
 }): Promise<{
@@ -125,7 +121,6 @@ export async function runSynchronization(params: {
   const localFolders = await localDb.getFolders();
   const localImages = await localDb.getImages();
 
-  // Build deduplicated push payload from syncQueue + pending items
   const docUpserts: SyncPushRequest['documents'] = [];
   const folderUpserts: SyncPushRequest['folders'] = [];
   const imageUpserts: SyncPushRequest['images'] = [];
@@ -176,7 +171,10 @@ export async function runSynchronization(params: {
   try {
     const res = await fetch('/api/sync/push', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.token}`,
+      },
       body: JSON.stringify(pushPayload),
     });
 
@@ -190,7 +188,6 @@ export async function runSynchronization(params: {
     const localOfflineMap = new Map(localDocs.map((d) => [d.id, d.downloadedOffline]));
     const localDocMap = new Map(localDocs.map((d) => [d.id, d]));
 
-    // Preserve local versions for conflicted documents while attaching remote snapshot!
     const mergedDocs: LiteraryDocument[] = result.serverState.documents.map((serverDoc) => {
       const conflictRemote = conflictMap.get(serverDoc.id);
       if (conflictRemote) {
@@ -213,7 +210,6 @@ export async function runSynchronization(params: {
       };
     });
 
-    // Clear only non-conflicting mutations from queue
     const clearIds: string[] = [];
     for (const m of queue) {
       if (m.entityType === 'document' && conflictMap.has(m.entityId)) {
@@ -246,7 +242,6 @@ export async function runSynchronization(params: {
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'No se pudo conectar con el servidor.';
-    // Mark pending documents with sync-error while keeping local data intact
     const erroredDocs = localDocs.map((d) =>
       d.syncStatus === 'pending-sync' || d.syncStatus === 'syncing' || d.syncStatus === 'local-saved'
         ? {...d, syncStatus: 'sync-error' as const, syncError: message}

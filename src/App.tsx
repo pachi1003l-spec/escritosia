@@ -1,6 +1,7 @@
 import {WifiOff} from 'lucide-react';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AIImageStudioModal} from './components/AIImageStudioModal';
+import {AuthGate} from './components/AuthGate';
 import {ConflictResolverModal} from './components/ConflictResolverModal';
 import {EditorWorkspace} from './components/EditorWorkspace';
 import {FoldersView} from './components/FoldersView';
@@ -12,6 +13,7 @@ import {localDb} from './services/localDb';
 import {fetchInitialState, runSynchronization} from './services/syncEngine';
 import type {
   AccountProfile,
+  AuthUser,
   DocumentVersion,
   Folder,
   LibraryImage,
@@ -20,19 +22,34 @@ import type {
 
 type AppTab = 'editor' | 'folders' | 'library' | 'sync';
 
+function getInitialDarkMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const saved = window.localStorage.getItem('escritosia_theme');
+    if (saved === 'dark') return true;
+    if (saved === 'light') return false;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
   const browserOnline = useOnlineStatus();
   const [simulatedOffline, setSimulatedOffline] = useState(false);
   const effectivelyOnline = browserOnline && !simulatedOffline;
 
+  // Mandatory authenticated session held strictly in React memory
+  const [authSession, setAuthSession] = useState<{token: string; user: AuthUser} | null>(null);
+
   const [activeTab, setActiveTab] = useState<AppTab>('editor');
-  const [darkMode, setDarkMode] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [darkMode, setDarkMode] = useState<boolean>(getInitialDarkMode);
+  const [loading, setLoading] = useState(false);
 
   const [account, setAccount] = useState<AccountProfile>({
-    authorName: 'Clara Mendoza',
-    email: 'taller@escritosia.app',
-    planLabel: 'Edición Literaria 3.0',
+    authorName: '',
+    email: '',
+    planLabel: 'Cuenta privada ESCRITOSIA',
     lastSyncAt: null,
   });
   const [deviceId, setDeviceId] = useState('dev-local');
@@ -46,7 +63,6 @@ export default function App() {
   const [syncing, setSyncing] = useState(false);
   const [lastSyncNotice, setLastSyncNotice] = useState<string | null>(null);
 
-  // Modals
   const [aiModalContext, setAiModalContext] = useState<{
     mode: 'editor' | 'folder';
     folder?: Folder | null;
@@ -65,8 +81,20 @@ export default function App() {
 
   useEffect(() => {
     const root = document.documentElement;
-    if (darkMode) root.classList.add('dark');
-    else root.classList.remove('dark');
+    if (darkMode) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', darkMode ? '#111214' : '#FAF9F6');
+    }
+    try {
+      window.localStorage.setItem('escritosia_theme', darkMode ? 'dark' : 'light');
+    } catch {
+      // Ignore storage failures
+    }
   }, [darkMode]);
 
   const refreshPendingCount = useCallback(async () => {
@@ -75,8 +103,9 @@ export default function App() {
   }, []);
 
   const performSync = useCallback(
-    async (explicitDeviceId?: string, explicitDeviceName?: string) => {
-      if (!effectivelyOnline || syncing) return;
+    async (explicitToken?: string, explicitDeviceId?: string, explicitDeviceName?: string) => {
+      const token = explicitToken ?? authSession?.token;
+      if (!token || !effectivelyOnline || syncing) return;
       setSyncing(true);
       setDocuments((prev) =>
         prev.map((d) =>
@@ -87,6 +116,7 @@ export default function App() {
       );
 
       const result = await runSynchronization({
+        token,
         deviceId: explicitDeviceId ?? deviceId,
         deviceName: explicitDeviceName ?? deviceName,
       });
@@ -110,54 +140,100 @@ export default function App() {
         setLastSyncNotice(`No se pudo completar la sincronización: ${result.error}`);
       }
     },
-    [effectivelyOnline, syncing, deviceId, deviceName, refreshPendingCount]
+    [authSession, effectivelyOnline, syncing, deviceId, deviceName, refreshPendingCount]
   );
 
-  // Initial load from IndexedDB + server hydration
+  // Load private per-user workspace strictly after authentication
   useEffect(() => {
+    if (!authSession) return;
     let mounted = true;
+    setLoading(true);
+    localDb.setActiveUserScope(authSession.user.id);
+
     (async () => {
       const identity = await localDb.getOrCreateDeviceIdentity();
       if (!mounted) return;
       setDeviceId(identity.deviceId);
       setDeviceName(identity.deviceName);
 
-      const initial = await fetchInitialState(effectivelyOnline);
+      const fallbackAccount: AccountProfile = {
+        authorName: authSession.user.authorName,
+        email: authSession.user.email,
+        planLabel: 'Cuenta privada ESCRITOSIA',
+        lastSyncAt: null,
+      };
+
+      const initial = await fetchInitialState({
+        isEffectivelyOnline: effectivelyOnline,
+        token: authSession.token,
+        fallbackAccount,
+      });
       if (!mounted) return;
       setAccount(initial.account);
       setDocuments(initial.documents);
       setFolders(initial.folders);
       setImages(initial.images);
-      setActiveDocId((prev) => prev ?? initial.documents[0]?.id ?? null);
+      setActiveDocId(initial.documents[0]?.id ?? null);
       await refreshPendingCount();
       setLoading(false);
 
       const q = await localDb.getSyncQueue();
       if (effectivelyOnline && q.length > 0) {
-        void performSync(identity.deviceId, identity.deviceName);
+        void performSync(authSession.token, identity.deviceId, identity.deviceName);
       }
     })();
 
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [authSession]);
 
-  // Auto-sync when connectivity returns (23.2)
+  // Auto-sync when connectivity returns
   useEffect(() => {
-    if (!loading && effectivelyOnline && !wasOnlineRef.current) {
+    if (authSession && !loading && effectivelyOnline && !wasOnlineRef.current) {
       void performSync();
     }
     wasOnlineRef.current = effectivelyOnline;
-  }, [effectivelyOnline, loading, performSync]);
+  }, [authSession, effectivelyOnline, loading, performSync]);
 
   const scheduleAutoSync = useCallback(() => {
     if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
-    if (!effectivelyOnline) return;
+    if (!effectivelyOnline || !authSession) return;
     syncTimerRef.current = setTimeout(() => {
       void performSync();
     }, 1200);
-  }, [effectivelyOnline, performSync]);
+  }, [effectivelyOnline, authSession, performSync]);
+
+  const handleSignOut = async (purgeLocal: boolean) => {
+    if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    if (purgeLocal) {
+      await localDb.purgePrivateLocalVault();
+    }
+    localDb.clearActiveUserScope();
+    setAuthSession(null);
+    setDocuments([]);
+    setFolders([]);
+    setImages([]);
+    setActiveDocId(null);
+    setPendingCount(0);
+    setLastSyncNotice(null);
+    setAiModalContext(null);
+    setQuoteModalState(null);
+    setVersionModalState(null);
+    setSimulatedOffline(false);
+    setActiveTab('editor');
+  };
+
+  if (!authSession) {
+    return (
+      <AuthGate
+        isOnline={browserOnline}
+        darkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode((d) => !d)}
+        onAuthenticated={(session) => setAuthSession(session)}
+      />
+    );
+  }
 
   const handleCreateDoc = async (folderId: string | null = null) => {
     const now = new Date().toISOString();
@@ -281,7 +357,6 @@ export default function App() {
     if (!target) return;
     const nextOffline = !target.downloadedOffline;
 
-    // If marking a cloud-only doc as offline while online, fetch latest from server first
     const updated: LiteraryDocument = {
       ...target,
       downloadedOffline: nextOffline,
@@ -297,7 +372,6 @@ export default function App() {
     }
   };
 
-  // Folders handlers
   const handleCreateFolder = async (name: string, description: string) => {
     const now = new Date().toISOString();
     const newFolder: Folder = {
@@ -352,7 +426,6 @@ export default function App() {
     setFolders((prev) => prev.map((f) => (f.id === folderId ? updated : f)));
     await localDb.saveFolder(updated);
 
-    // Propagate offline download state to documents in that folder
     const affectedDocs = documents.filter((d) => d.folderId === folderId);
     for (const d of affectedDocs) {
       const updatedDoc: LiteraryDocument = {
@@ -389,7 +462,6 @@ export default function App() {
     scheduleAutoSync();
   };
 
-  // Image library handlers
   const handleSaveImageToLibrary = async (img: LibraryImage) => {
     const now = new Date().toISOString();
     const toSave: LibraryImage = {
@@ -501,7 +573,10 @@ export default function App() {
 
     const res = await fetch('/api/sync/resolve', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authSession.token}`,
+      },
       body: JSON.stringify({
         ...params,
         deviceName,
@@ -553,7 +628,10 @@ export default function App() {
   ) => {
     await fetch('/api/sync/simulate-remote-edit', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authSession.token}`,
+      },
       body: JSON.stringify({
         docId,
         remoteDeviceName: remoteDeviceLabel,
@@ -593,7 +671,7 @@ export default function App() {
               onClick={() => setActiveTab(nav.id)}
               className={`py-1 whitespace-nowrap shrink-0 transition border-b-2 ${
                 activeTab === nav.id
-                  ? 'border-[#1E40AF] text-[#18181B] dark:text-white font-semibold'
+                  ? 'border-[#1E40AF] dark:border-blue-400 text-[#18181B] dark:text-white font-semibold'
                   : 'border-transparent hover:text-[#18181B] dark:hover:text-white'
               }`}
             >
@@ -614,7 +692,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Clear Offline Indicator Bar (23.1) */}
+      {/* Clear Offline Indicator Bar */}
       {!effectivelyOnline && (
         <div className="bg-amber-100 dark:bg-amber-950/60 border-b border-amber-300 dark:border-amber-900 px-4 sm:px-8 py-2 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950 dark:text-amber-100">
           <div className="flex items-center gap-2">
@@ -636,13 +714,14 @@ export default function App() {
       )}
 
       {loading ? (
-        <div className="flex-1 flex items-center justify-center text-sm text-zinc-500">
-          Abriendo tu taller literario...
+        <div className="flex-1 flex items-center justify-center text-sm text-zinc-500 dark:text-zinc-400">
+          Abriendo tu taller privado...
         </div>
       ) : (
         <div className="flex-1 flex flex-col">
           {activeTab === 'editor' && (
             <EditorWorkspace
+              authorName={account.authorName || authSession.user.authorName}
               documents={documents}
               folders={folders}
               images={images}
@@ -663,6 +742,7 @@ export default function App() {
                 if (activeDoc) setVersionModalState({doc: activeDoc, tab});
               }}
               onRetrySync={() => performSync()}
+              onSignOut={() => handleSignOut(false)}
             />
           )}
 
@@ -671,6 +751,8 @@ export default function App() {
               folders={folders}
               documents={documents}
               images={images}
+              darkMode={darkMode}
+              onToggleDarkMode={() => setDarkMode((d) => !d)}
               onCreateFolder={handleCreateFolder}
               onDeleteFolder={handleDeleteFolder}
               onToggleFolderOffline={handleToggleFolderOffline}
@@ -688,6 +770,8 @@ export default function App() {
               images={images}
               documents={documents}
               activeDocument={activeDoc}
+              darkMode={darkMode}
+              onToggleDarkMode={() => setDarkMode((d) => !d)}
               onUploadImage={handleUploadImage}
               onOpenAIStudio={() => setAiModalContext({mode: 'editor', folder: null})}
               onToggleImageOffline={handleToggleImageOffline}
@@ -715,10 +799,13 @@ export default function App() {
 
           {activeTab === 'sync' && (
             <SyncAndDevicesView
+              authToken={authSession.token}
               account={account}
               documents={documents}
               deviceId={deviceId}
               deviceName={deviceName}
+              darkMode={darkMode}
+              onToggleDarkMode={() => setDarkMode((d) => !d)}
               onChangeDeviceName={async (name) => {
                 const trimmed = name.trim() || 'Dispositivo actual';
                 setDeviceName(trimmed);
@@ -744,6 +831,7 @@ export default function App() {
                   'Copias locales eliminadas de este dispositivo. Recarga conectado para restaurar desde el servidor.'
                 );
               }}
+              onSignOut={handleSignOut}
             />
           )}
         </div>
@@ -752,6 +840,7 @@ export default function App() {
       {/* AI Image Studio Modal */}
       {aiModalContext && (
         <AIImageStudioModal
+          authToken={authSession.token}
           isOnline={effectivelyOnline}
           contextMode={aiModalContext.mode}
           activeDocument={activeDoc}

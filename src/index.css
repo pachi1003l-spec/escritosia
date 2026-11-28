@@ -3,9 +3,14 @@
 
 @layer base {
   :root {
+    color-scheme: light;
     --font-serif: "Cormorant Garamond", Georgia, serif;
     --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
     --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  }
+
+  .dark {
+    color-scheme: dark;
   }
 
   body {

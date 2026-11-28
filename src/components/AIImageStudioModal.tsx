@@ -24,6 +24,7 @@ import type {
 } from '../types/escritosia';
 
 interface AIImageStudioModalProps {
+  authToken: string;
   isOnline: boolean;
   contextMode: 'editor' | 'folder';
   activeDocument: LiteraryDocument | null;
@@ -61,6 +62,7 @@ const ASPECT_RATIOS: Array<{id: AspectRatio; label: string; hint: string}> = [
 ];
 
 export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
+  authToken,
   isOnline,
   contextMode,
   activeDocument,
@@ -88,14 +90,18 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isOnline) return;
-    fetch('/api/images/config')
-      .then((r) => r.json())
-      .then((data: ImageGenerationConfig) => setConfig(data))
+    if (!isOnline || !authToken) return;
+    fetch('/api/images/config', {
+      headers: {Authorization: `Bearer ${authToken}`},
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: ImageGenerationConfig | null) => {
+        if (data) setConfig(data);
+      })
       .catch(() => {
-        // Ignore config error when unreachable
+        // Ignore when unreachable
       });
-  }, [isOnline]);
+  }, [isOnline, authToken]);
 
   const activeProvider = config?.providers.find((p) => p.id === config.activeProviderId);
   const remainingCredits = config ? Math.max(0, config.dailyLimit - config.usedToday) : 15;
@@ -124,7 +130,10 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
     try {
       const res = await fetch('/api/images/generate', {
         method: 'POST',
-        headers: {'Content-Type': 'application/json'},
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify({
           prompt: prompt.trim(),
           style,
@@ -240,7 +249,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-      <div className="w-full max-w-5xl rounded-xl bg-[#FAF9F6] dark:bg-zinc-900 border border-[#E5E1D8] dark:border-zinc-800 p-6 shadow-2xl max-h-[92vh] flex flex-col">
+      <div className="w-full max-w-5xl rounded-xl bg-[#FAF9F6] dark:bg-zinc-900 border border-[#E5E1D8] dark:border-zinc-800 text-[#18181B] dark:text-zinc-100 p-6 shadow-2xl max-h-[92vh] flex flex-col">
         <div className="flex items-start justify-between gap-4 border-b border-[#E5E1D8] dark:border-zinc-800 pb-4 shrink-0">
           <div>
             <h2 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
@@ -248,10 +257,10 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
             </h2>
             <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5">
               {contextMode === 'folder' && activeFolder
-                ? `Creando recurso visual para la colección «${activeFolder.name}».`
+                ? `Creando recurso visual privado para la colección «${activeFolder.name}».`
                 : activeDocument
                   ? `Acompaña «${activeDocument.title || 'Sin título'}» sin alterar el texto escrito.`
-                  : 'Crea ilustraciones literarias para tus obras y biblioteca.'}
+                  : 'Crea ilustraciones literarias para tus obras y biblioteca privada.'}
             </p>
           </div>
           <button
@@ -284,7 +293,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="Ej.: Una persona sentada frente a una ventana mientras llueve, con una iluminación tenue, una atmósfera nostálgica y un estilo de ilustración artística."
-                className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3.5 py-2.5 text-sm text-[#18181B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
+                className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3.5 py-2.5 text-sm text-[#18181B] dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
               />
             </div>
 
@@ -322,7 +331,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
                     onClick={() => setAspectRatio(ratio.id)}
                     className={`px-2 py-2 rounded-lg border text-center transition ${
                       aspectRatio === ratio.id
-                        ? 'border-[#1E40AF] bg-[#1E40AF]/10 text-[#1E40AF] dark:text-blue-300 font-medium'
+                        ? 'border-[#1E40AF] bg-[#1E40AF]/10 dark:bg-blue-950/40 text-[#1E40AF] dark:text-blue-300 font-medium'
                         : 'border-[#E5E1D8] dark:border-zinc-700 bg-white dark:bg-zinc-950 text-zinc-700 dark:text-zinc-300'
                     }`}
                   >
@@ -401,7 +410,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
                   type="button"
                   disabled={generating || !isOnline}
                   onClick={() => void handleGenerate()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 disabled:opacity-50"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Nueva variación</span>
@@ -438,7 +447,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleSaveOnly()}
-                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
                   >
                     <Check className="w-3.5 h-3.5" />
                     <span>{savedFlag ? 'Guardada' : 'Guardar'}</span>
@@ -459,7 +468,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleDocCover()}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
                     >
                       <BookOpen className="w-3.5 h-3.5" />
                       <span>Usar como portada</span>
@@ -470,7 +479,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleDocBackground()}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
                     >
                       <Layers className="w-3.5 h-3.5" />
                       <span>Establecer fondo</span>
@@ -495,7 +504,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
                         const saved = await ensureSaved();
                         if (saved) onOpenQuoteCard(saved);
                       }}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
                     >
                       <Quote className="w-3.5 h-3.5" />
                       <span>Tarjeta de cita</span>
@@ -514,7 +523,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
               </div>
             ) : (
               <div className="flex-1 flex flex-col items-center justify-center text-center py-12 px-4">
-                <div className="w-12 h-12 rounded-full bg-[#F1EFEA] dark:bg-zinc-800 flex items-center justify-center text-zinc-500">
+                <div className="w-12 h-12 rounded-full bg-[#F1EFEA] dark:bg-zinc-800 flex items-center justify-center text-zinc-500 dark:text-zinc-400">
                   <ImagePlus className="w-5 h-5" />
                 </div>
                 <p className="mt-3 font-editorial text-lg font-medium text-[#18181B] dark:text-zinc-200">

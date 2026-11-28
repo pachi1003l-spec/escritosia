@@ -6,9 +6,16 @@ import type {
   SyncMutation,
 } from '../types/escritosia';
 
-const DB_NAME = 'escritosia_offline_vault_v3';
 const DB_VERSION = 1;
-const MEDIA_CACHE_NAME = 'escritosia-offline-media-v1';
+let currentScopeId = 'anonymous';
+
+function getDbName(): string {
+  return `escritosia_private_vault_${currentScopeId}`;
+}
+
+function getMediaCacheName(): string {
+  return `escritosia-offline-media-${currentScopeId}`;
+}
 
 interface MetaRecord {
   key: string;
@@ -17,7 +24,7 @@ interface MetaRecord {
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    const request = indexedDB.open(getDbName(), DB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains('documents')) {
@@ -100,6 +107,14 @@ export function detectPlatformLabel(): string {
 }
 
 export const localDb = {
+  setActiveUserScope(userId: string) {
+    currentScopeId = userId.replace(/[^a-zA-Z0-9_-]/g, '') || 'anonymous';
+  },
+
+  clearActiveUserScope() {
+    currentScopeId = 'anonymous';
+  },
+
   async getDocuments(): Promise<LiteraryDocument[]> {
     const docs = await getAllFromStore<LiteraryDocument>('documents');
     return docs.sort((a, b) => b.localUpdatedAt.localeCompare(a.localUpdatedAt));
@@ -215,7 +230,7 @@ export const localDb = {
   async cacheMediaUrl(url: string): Promise<void> {
     if (typeof caches === 'undefined' || !url.startsWith('/')) return;
     try {
-      const cache = await caches.open(MEDIA_CACHE_NAME);
+      const cache = await caches.open(getMediaCacheName());
       const existing = await cache.match(url);
       if (!existing) {
         await cache.add(url);
@@ -228,7 +243,7 @@ export const localDb = {
   async removeMediaUrlFromCache(url: string): Promise<void> {
     if (typeof caches === 'undefined' || !url.startsWith('/')) return;
     try {
-      const cache = await caches.open(MEDIA_CACHE_NAME);
+      const cache = await caches.open(getMediaCacheName());
       await cache.delete(url);
     } catch {
       // Ignore
@@ -241,7 +256,7 @@ export const localDb = {
     await replaceAllInStore('images', []);
     await replaceAllInStore('syncQueue', []);
     if (typeof caches !== 'undefined') {
-      await caches.delete(MEDIA_CACHE_NAME);
+      await caches.delete(getMediaCacheName());
     }
   },
 };
