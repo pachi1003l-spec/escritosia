@@ -29,6 +29,42 @@ export type ImageUsageTarget =
   | 'quote-card'
   | 'library';
 
+export type UserRole = 'user' | 'moderator' | 'admin';
+
+export type AgeBracket = 'adult' | 'teen-16-17' | 'minor-13-15' | 'under-13';
+
+export type AccountStatus = 'active' | 'temporarily_suspended' | 'permanently_suspended';
+
+export type AgeRating = 'ATP' | '13+' | '16+' | '18+';
+
+export type ContentWarningTag =
+  | 'Violencia'
+  | 'Lenguaje explícito'
+  | 'Contenido sexual adulto'
+  | 'Abuso y maltrato'
+  | 'Autolesiones'
+  | 'Suicidio'
+  | 'Drogas y alcohol'
+  | 'Discriminación'
+  | 'Muerte y duelo'
+  | 'Terror y situaciones perturbadoras';
+
+export type ContentCategory = 'permitido' | 'restringido' | 'prohibido';
+
+export type DocumentVisibility = 'private' | 'collaborators' | 'followers' | 'public';
+
+export type PublishDestination = 'none' | 'muro' | 'rincon';
+
+export type CommentPolicy = 'everyone' | 'followers' | 'none';
+
+export interface CollaboratorEntry {
+  userId: string;
+  authorName: string;
+  email: string;
+  role: 'editor' | 'lector';
+  addedAt: string;
+}
+
 export interface DocumentFormatting {
   fontFamily: 'serif' | 'sans';
   fontSize: number;
@@ -86,6 +122,20 @@ export interface LiteraryDocument {
   syncError?: string | null;
   history: DocumentVersion[];
   conflictRemote?: ConflictSnapshot | null;
+  // Legal, privacy, collaboration & community fields (v3.1)
+  ownerUserId?: string;
+  ownerAuthorName?: string;
+  visibility?: DocumentVisibility;
+  publishDestination?: PublishDestination;
+  commentPolicy?: CommentPolicy;
+  ageRating?: AgeRating;
+  contentWarnings?: ContentWarningTag[];
+  contentCategory?: ContentCategory;
+  collaborators?: CollaboratorEntry[];
+  archived?: boolean;
+  publishedPostId?: string | null;
+  moderationStatus?: 'ok' | 'temp_hidden' | 'removed';
+  moderationNote?: string | null;
 }
 
 export interface Folder {
@@ -116,10 +166,72 @@ export interface LibraryImage {
   syncStatus: SyncStatus;
 }
 
+export type LegalDocumentId =
+  | 'terms'
+  | 'privacy'
+  | 'coexistence'
+  | 'content'
+  | 'intellectual_property'
+  | 'moderation';
+
+export interface LegalDocumentRecord {
+  id: LegalDocumentId;
+  title: string;
+  version: string;
+  effectiveDate: string;
+  requiresReacceptance: boolean;
+  summary: string;
+  sections: Array<{
+    heading: string;
+    body: string;
+  }>;
+  updatedBy?: string;
+}
+
+export interface PolicyConsentRecord {
+  docId: LegalDocumentId;
+  version: string;
+  acceptedAt: string;
+}
+
+export interface PrivacySettings {
+  profileVisibility: 'public' | 'community' | 'private';
+  defaultPostVisibility: DocumentVisibility;
+  allowCommentsFrom: CommentPolicy;
+  allowCollaboratorInvites: boolean;
+  showStatsPublicly: boolean;
+}
+
+export interface NotificationPreferences {
+  likes: boolean;
+  comments: boolean;
+  newFollowers: boolean;
+  collabInvites: boolean;
+  workActivity: boolean;
+  platformUpdates: boolean;
+  channels: {
+    inApp: boolean;
+    email: boolean;
+    push: boolean;
+  };
+}
+
 export interface AuthUser {
   id: string;
   authorName: string;
   email: string;
+  role: UserRole;
+  ageBracket: AgeBracket;
+  isMinor: boolean;
+  accountStatus: AccountStatus;
+  suspendedUntil?: string | null;
+  suspensionReason?: string | null;
+  bio?: string;
+  privacySettings: PrivacySettings;
+  notificationPreferences: NotificationPreferences;
+  acceptedPolicies: PolicyConsentRecord[];
+  pendingPolicyUpdates?: LegalDocumentId[];
+  unreadNotificationsCount?: number;
 }
 
 export interface AccountProfile {
@@ -189,4 +301,202 @@ export interface SyncPushResponse {
     folders: Folder[];
     images: LibraryImage[];
   };
+}
+
+export interface CommunityComment {
+  id: string;
+  postId: string;
+  authorUserId: string;
+  authorName: string;
+  content: string;
+  createdAt: string;
+  moderationStatus: 'ok' | 'temp_hidden' | 'removed';
+}
+
+export interface CommunityPost {
+  id: string;
+  docId: string;
+  authorUserId: string;
+  authorName: string;
+  collaborators: Array<{userId: string; authorName: string; role: 'editor' | 'lector'}>;
+  title: string;
+  excerpt: string;
+  content: string;
+  coverImageUrl: string | null;
+  destination: 'muro' | 'rincon';
+  visibility: 'public' | 'followers';
+  commentPolicy: CommentPolicy;
+  ageRating: AgeRating;
+  contentWarnings: ContentWarningTag[];
+  contentCategory: ContentCategory;
+  likesCount: number;
+  likedByMe: boolean;
+  savedByMe: boolean;
+  savesCount: number;
+  viewsCount: number;
+  commentsCount: number;
+  archived: boolean;
+  moderationStatus: 'ok' | 'temp_hidden' | 'removed';
+  moderationReason?: string | null;
+  publishedAt: string;
+  updatedAt: string;
+  ageRestrictedForViewer?: boolean;
+}
+
+export interface PublicAuthorProfile {
+  id: string;
+  authorName: string;
+  bio: string;
+  isMinor: boolean;
+  followersCount: number;
+  followingCount: number;
+  isFollowing: boolean;
+  isBlocked: boolean;
+  isMuted: boolean;
+  profileVisibility: PrivacySettings['profileVisibility'];
+  restrictedByPrivacy: boolean;
+  posts: CommunityPost[];
+  stats?: {
+    totalViews: number;
+    totalLikes: number;
+    totalSaves: number;
+    totalPosts: number;
+  };
+}
+
+export type ReportTargetType = 'publication' | 'comment' | 'profile' | 'plagiarism';
+
+export type ReportReason =
+  | 'explotacion_infantil'
+  | 'grooming'
+  | 'amenazas_acoso'
+  | 'privacidad_terceros'
+  | 'suplantacion_fraude'
+  | 'plagio'
+  | 'malware_enlaces'
+  | 'incitacion_violencia'
+  | 'contenido_sensible_sin_advertencia'
+  | 'normas_convivencia'
+  | 'otro';
+
+export type ReportStatus = 'pendiente' | 'en_revision' | 'resuelta' | 'desestimada';
+
+export interface ModerationReport {
+  id: string;
+  reporterUserId: string;
+  reporterName?: string; // Only visible to moderators/admins; never exposed to reported user
+  targetType: ReportTargetType;
+  targetId: string;
+  targetUserId: string;
+  targetUserName: string;
+  targetSnippet: string;
+  reason: ReportReason;
+  description: string;
+  plagiarismReferenceUrl?: string;
+  priority: 'normal' | 'urgente';
+  status: ReportStatus;
+  resolutionNote?: string | null;
+  resolvedByUserId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SanctionLevel = 1 | 2 | 3 | 4;
+
+export interface ModerationSanction {
+  id: string;
+  targetUserId: string;
+  targetUserName: string;
+  level: SanctionLevel;
+  levelLabel: string;
+  ruleViolated: string;
+  reason: string;
+  correctionGuidance: string;
+  involvedContentTitle: string;
+  involvedContentId?: string | null;
+  involvedContentType?: 'publication' | 'comment' | 'profile';
+  durationHours?: number | null;
+  expiresAt?: string | null;
+  appealable: boolean;
+  status: 'activa' | 'cumplida' | 'revocada';
+  issuedByUserId: string;
+  issuedByRole: UserRole;
+  reportId?: string | null;
+  createdAt: string;
+}
+
+export type AppealStatus = 'pendiente' | 'en_revision' | 'aceptada' | 'rechazada';
+
+export interface ModerationAppeal {
+  id: string;
+  sanctionId: string;
+  userId: string;
+  userName: string;
+  explanation: string;
+  status: AppealStatus;
+  resolutionNote?: string | null;
+  reviewedByUserId?: string | null;
+  reviewedByRole?: UserRole | null;
+  createdAt: string;
+  resolvedAt?: string | null;
+}
+
+export type DeliveryStatus =
+  | 'sent'
+  | 'delivered'
+  | 'failed'
+  | 'not_configured'
+  | 'not_subscribed'
+  | 'skipped';
+
+export interface UserNotification {
+  id: string;
+  userId: string;
+  category: 'moderation' | 'legal' | 'security' | 'community';
+  title: string;
+  message: string;
+  dedupeKey: string;
+  read: boolean;
+  createdAt: string;
+  // Mandatory structured infraction details (Section 10)
+  moderationDetails?: {
+    sanctionId: string;
+    involvedContent: string;
+    ruleViolated: string;
+    reason: string;
+    measureTaken: string;
+    decisionAt: string;
+    durationText?: string | null;
+    appealable: boolean;
+  };
+  channels: {
+    inApp: {status: DeliveryStatus; at: string};
+    email: {status: DeliveryStatus; detail: string; at: string; messageId?: string};
+    push: {status: DeliveryStatus; detail: string; at: string};
+  };
+}
+
+export interface PrivacyArCoRequest {
+  id: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  requestType: 'acceso' | 'rectificacion' | 'actualizacion' | 'eliminacion';
+  details: string;
+  status: 'pendiente' | 'en_revision' | 'completada' | 'rechazada';
+  adminNote?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminAuditEntry {
+  id: string;
+  actorUserId: string;
+  actorName: string;
+  actorRole: UserRole;
+  action: string;
+  targetType: string;
+  targetId: string;
+  details: string;
+  createdAt: string;
 }

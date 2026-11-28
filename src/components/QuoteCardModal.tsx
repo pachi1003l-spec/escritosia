@@ -51,14 +51,14 @@ export const QuoteCardModal: React.FC<QuoteCardModalProps> = ({
         ctx.fillStyle = '#141518';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
       } else {
-        ctx.fillStyle = '#FAF9F6';
+        ctx.fillStyle = '#F2E9D8';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
       }
 
-      const textColor = theme === 'archival' ? '#18181B' : '#FAF9F6';
+      const textColor = theme === 'archival' ? '#18181B' : '#F2E9D8';
       const mutedColor = theme === 'archival' ? '#52525B' : '#D4D4D8';
 
-      ctx.strokeStyle = theme === 'archival' ? '#E5E1D8' : 'rgba(255,255,255,0.22)';
+      ctx.strokeStyle = theme === 'archival' ? '#D6C8AF' : 'rgba(255,255,255,0.22)';
       ctx.lineWidth = 2;
       ctx.strokeRect(56, 56, canvas.width - 112, canvas.height - 112);
 
@@ -122,8 +122,8 @@ export const QuoteCardModal: React.FC<QuoteCardModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-      <div className="w-full max-w-4xl rounded-xl bg-[#FAF9F6] dark:bg-zinc-900 border border-[#E5E1D8] dark:border-zinc-800 p-6 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-[#E5E1D8] dark:border-zinc-800 pb-4">
+      <div className="w-full max-w-4xl rounded-xl bg-[#F2E9D8] dark:bg-zinc-900 border border-[#D6C8AF] dark:border-zinc-800 p-6 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-[#D6C8AF] dark:border-zinc-800 pb-4">
           <div>
             <h2 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
               Tarjeta de cita literaria
@@ -152,7 +152,7 @@ export const QuoteCardModal: React.FC<QuoteCardModalProps> = ({
                 rows={4}
                 value={quoteText}
                 onChange={(e) => setQuoteText(e.target.value)}
-                className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
+                className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#FAF4E8] dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
               />
             </div>
 
@@ -164,7 +164,7 @@ export const QuoteCardModal: React.FC<QuoteCardModalProps> = ({
                 type="text"
                 value={authorLine}
                 onChange={(e) => setAuthorLine(e.target.value)}
-                className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
+                className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#FAF4E8] dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
               />
             </div>
 
@@ -187,7 +187,7 @@ export const QuoteCardModal: React.FC<QuoteCardModalProps> = ({
                     className={`px-3 py-2 text-xs font-medium rounded-lg border transition whitespace-nowrap ${
                       theme === item.id
                         ? 'border-[#1E40AF] bg-[#1E40AF]/10 text-[#1E40AF] dark:text-blue-300'
-                        : 'border-[#E5E1D8] dark:border-zinc-700 text-zinc-700 dark:text-zinc-300'
+                        : 'border-[#D6C8AF] dark:border-zinc-700 text-zinc-700 dark:text-zinc-300'
                     }`}
                   >
                     {item.label}
@@ -227,7 +227,7 @@ export const QuoteCardModal: React.FC<QuoteCardModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 rounded-lg"
+                className="px-4 py-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-[#E8DCC6] dark:hover:bg-zinc-800 rounded-lg"
               >
                 Cancelar
               </button>
@@ -242,13 +242,13 @@ export const QuoteCardModal: React.FC<QuoteCardModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center justify-center bg-[#F1EFEA] dark:bg-zinc-950 rounded-xl p-5">
+          <div className="flex items-center justify-center bg-[#E8DCC6] dark:bg-zinc-950 rounded-xl p-5">
             <div
               className={`relative w-full max-w-[320px] aspect-[4/5] rounded-lg overflow-hidden shadow-lg flex flex-col justify-end p-6 border ${
                 theme === 'archival'
-                  ? 'bg-[#FAF9F6] text-[#18181B] border-[#E5E1D8]'
+                  ? 'bg-[#F2E9D8] text-[#18181B] border-[#D6C8AF]'
                   : theme === 'nocturne'
-                    ? 'bg-[#141518] text-[#FAF9F6] border-zinc-800'
+                    ? 'bg-[#141518] text-[#F2E9D8] border-zinc-800'
                     : 'bg-zinc-900 text-white border-zinc-800'
               }`}
             >

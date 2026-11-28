@@ -1,13 +1,14 @@
-import {WifiOff} from 'lucide-react';
+import {Scale, ShieldAlert, WifiOff} from 'lucide-react';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {AccountSafetyHubView, type SafetySubTab} from './components/AccountSafetyHubView';
 import {AIImageStudioModal} from './components/AIImageStudioModal';
 import {AuthGate} from './components/AuthGate';
+import {CommunityHubView} from './components/CommunityHubView';
 import {ConflictResolverModal} from './components/ConflictResolverModal';
 import {EditorWorkspace} from './components/EditorWorkspace';
 import {FoldersView} from './components/FoldersView';
 import {LibraryView} from './components/LibraryView';
 import {QuoteCardModal} from './components/QuoteCardModal';
-import {SyncAndDevicesView} from './components/SyncAndDevicesView';
 import {useOnlineStatus} from './hooks/usePWAInstall';
 import {localDb} from './services/localDb';
 import {fetchInitialState, runSynchronization} from './services/syncEngine';
@@ -20,7 +21,7 @@ import type {
   LiteraryDocument,
 } from './types/escritosia';
 
-type AppTab = 'editor' | 'folders' | 'library' | 'sync';
+type AppTab = 'editor' | 'community' | 'folders' | 'library' | 'sync';
 
 function getInitialDarkMode(): boolean {
   if (typeof window === 'undefined') return false;
@@ -43,6 +44,7 @@ export default function App() {
   const [authSession, setAuthSession] = useState<{token: string; user: AuthUser} | null>(null);
 
   const [activeTab, setActiveTab] = useState<AppTab>('editor');
+  const [safetySubTab, setSafetySubTab] = useState<SafetySubTab>('sync');
   const [darkMode, setDarkMode] = useState<boolean>(getInitialDarkMode);
   const [loading, setLoading] = useState(false);
 
@@ -56,6 +58,7 @@ export default function App() {
   const [deviceName, setDeviceName] = useState('Taller principal');
 
   const [documents, setDocuments] = useState<LiteraryDocument[]>([]);
+  const [sharedDocs, setSharedDocs] = useState<LiteraryDocument[]>([]);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [images, setImages] = useState<LibraryImage[]>([]);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
@@ -88,7 +91,7 @@ export default function App() {
     }
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', darkMode ? '#111214' : '#FAF9F6');
+      metaTheme.setAttribute('content', darkMode ? '#111214' : '#F2E9D8');
     }
     try {
       window.localStorage.setItem('escritosia_theme', darkMode ? 'dark' : 'light');
@@ -143,58 +146,133 @@ export default function App() {
     [authSession, effectivelyOnline, syncing, deviceId, deviceName, refreshPendingCount]
   );
 
+  const refreshRemoteAccountAndShared = useCallback(
+    async (explicitToken?: string) => {
+      const token = explicitToken ?? authSession?.token;
+      if (!token || !effectivelyOnline) return;
+      try {
+        const [meRes, sharedRes] = await Promise.all([
+          fetch('/api/auth/me', {headers: {Authorization: `Bearer ${token}`}}),
+          fetch('/api/collaborative/docs', {headers: {Authorization: `Bearer ${token}`}}),
+        ]);
+        if (meRes.ok) {
+          const meData = (await meRes.json()) as {user?: AuthUser};
+          if (meData.user) {
+            setAuthSession((prev) => (prev ? {...prev, user: meData.user!} : prev));
+          }
+        }
+        if (sharedRes.ok) {
+          const sharedData = (await sharedRes.json()) as {documents?: LiteraryDocument[]};
+          if (Array.isArray(sharedData.documents)) {
+            setSharedDocs(sharedData.documents);
+          }
+        }
+      } catch {
+        // Ignore network errors while offline/reconnecting
+      }
+    },
+    [authSession?.token, effectivelyOnline]
+  );
+
+  // Keep latest values in refs so workspace bootstrap does not cancel itself mid-load
+  const authSessionRef = useRef(authSession);
+  authSessionRef.current = authSession;
+  const effectivelyOnlineRef = useRef(effectivelyOnline);
+  effectivelyOnlineRef.current = effectivelyOnline;
+  const performSyncRef = useRef(performSync);
+  performSyncRef.current = performSync;
+  const refreshRemoteRef = useRef(refreshRemoteAccountAndShared);
+  refreshRemoteRef.current = refreshRemoteAccountAndShared;
+
   // Load private per-user workspace strictly after authentication
+  const activeUserId = authSession?.user.id ?? null;
   useEffect(() => {
-    if (!authSession) return;
-    let mounted = true;
+    const session = authSessionRef.current;
+    if (!activeUserId || !session) {
+      setLoading(false);
+      return;
+    }
+
+    let cancelled = false;
     setLoading(true);
-    localDb.setActiveUserScope(authSession.user.id);
+    localDb.setActiveUserScope(activeUserId);
 
     (async () => {
-      const identity = await localDb.getOrCreateDeviceIdentity();
-      if (!mounted) return;
-      setDeviceId(identity.deviceId);
-      setDeviceName(identity.deviceName);
-
       const fallbackAccount: AccountProfile = {
-        authorName: authSession.user.authorName,
-        email: authSession.user.email,
+        authorName: session.user.authorName,
+        email: session.user.email,
         planLabel: 'Cuenta privada ESCRITOSIA',
         lastSyncAt: null,
       };
 
-      const initial = await fetchInitialState({
-        isEffectivelyOnline: effectivelyOnline,
-        token: authSession.token,
-        fallbackAccount,
-      });
-      if (!mounted) return;
-      setAccount(initial.account);
-      setDocuments(initial.documents);
-      setFolders(initial.folders);
-      setImages(initial.images);
-      setActiveDocId(initial.documents[0]?.id ?? null);
-      await refreshPendingCount();
-      setLoading(false);
+      try {
+        let identity = {deviceId: 'dev-local', deviceName: 'Taller principal'};
+        try {
+          identity = await localDb.getOrCreateDeviceIdentity();
+        } catch {
+          // Fallback to in-memory device identity if IndexedDB is restricted
+        }
+        if (cancelled) return;
+        setDeviceId(identity.deviceId);
+        setDeviceName(identity.deviceName);
 
-      const q = await localDb.getSyncQueue();
-      if (effectivelyOnline && q.length > 0) {
-        void performSync(authSession.token, identity.deviceId, identity.deviceName);
+        const isOnlineNow = effectivelyOnlineRef.current;
+        const initial = await fetchInitialState({
+          isEffectivelyOnline: isOnlineNow,
+          token: session.token,
+          fallbackAccount,
+        });
+        if (cancelled) return;
+
+        setAccount(initial.account);
+        setDocuments(initial.documents);
+        setFolders(initial.folders);
+        setImages(initial.images);
+        setActiveDocId(initial.documents[0]?.id ?? null);
+
+        try {
+          await refreshPendingCount();
+        } catch {
+          // Ignore pending queue read failure
+        }
+
+        if (cancelled) return;
+        setLoading(false);
+
+        void refreshRemoteRef.current(session.token);
+
+        try {
+          const q = await localDb.getSyncQueue();
+          if (effectivelyOnlineRef.current && q.length > 0) {
+            void performSyncRef.current(session.token, identity.deviceId, identity.deviceName);
+          }
+        } catch {
+          // Ignore queue check failure
+        }
+      } catch {
+        if (!cancelled) {
+          setAccount(fallbackAccount);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     })();
 
     return () => {
-      mounted = false;
+      cancelled = true;
     };
-  }, [authSession]);
+  }, [activeUserId, refreshPendingCount]);
 
   // Auto-sync when connectivity returns
   useEffect(() => {
     if (authSession && !loading && effectivelyOnline && !wasOnlineRef.current) {
       void performSync();
+      void refreshRemoteAccountAndShared();
     }
     wasOnlineRef.current = effectivelyOnline;
-  }, [authSession, effectivelyOnline, loading, performSync]);
+  }, [authSession, effectivelyOnline, loading, performSync, refreshRemoteAccountAndShared]);
 
   const scheduleAutoSync = useCallback(() => {
     if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
@@ -210,8 +288,10 @@ export default function App() {
       await localDb.purgePrivateLocalVault();
     }
     localDb.clearActiveUserScope();
+    setLoading(false);
     setAuthSession(null);
     setDocuments([]);
+    setSharedDocs([]);
     setFolders([]);
     setImages([]);
     setActiveDocId(null);
@@ -222,6 +302,7 @@ export default function App() {
     setVersionModalState(null);
     setSimulatedOffline(false);
     setActiveTab('editor');
+    setSafetySubTab('sync');
   };
 
   if (!authSession) {
@@ -640,12 +721,57 @@ export default function App() {
     });
   };
 
+  const handleApplyServerDoc = async (serverDoc: LiteraryDocument) => {
+    const synced: LiteraryDocument = {
+      ...serverDoc,
+      syncStatus: 'synced',
+      conflictRemote: null,
+      syncError: null,
+    };
+    setDocuments((prev) => prev.map((d) => (d.id === synced.id ? synced : d)));
+    await localDb.saveDocument(synced);
+  };
+
+  const handleUpdateSharedDoc = async (
+    ownerUserId: string,
+    docId: string,
+    title: string,
+    content: string
+  ) => {
+    try {
+      const res = await fetch(`/api/collaborative/docs/${ownerUserId}/${docId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authSession.token}`,
+        },
+        body: JSON.stringify({title, content}),
+      });
+      const data = (await res.json()) as {error?: string; document?: LiteraryDocument};
+      if (!res.ok || !data.document) {
+        return {ok: false, error: data.error || 'No se pudo guardar el manuscrito colaborativo.'};
+      }
+      setSharedDocs((prev) =>
+        prev.map((d) =>
+          d.ownerUserId === ownerUserId && d.id === docId
+            ? {...data.document!, ownerUserId, ownerAuthorName: d.ownerAuthorName}
+            : d
+        )
+      );
+      return {ok: true, document: data.document};
+    } catch {
+      return {ok: false, error: 'Error de conexión al guardar la edición colaborativa.'};
+    }
+  };
+
   const activeDoc = documents.find((d) => d.id === activeDocId) ?? documents[0] ?? null;
+  const unreadCount = authSession.user.unreadNotificationsCount ?? 0;
+  const pendingPoliciesCount = authSession.user.pendingPolicyUpdates?.length ?? 0;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAF9F6] dark:bg-[#111214] text-[#18181B] dark:text-[#F4F3EE]">
+    <div className="min-h-screen flex flex-col bg-[#F2E9D8] dark:bg-[#111214] text-[#18181B] dark:text-[#F4F3EE]">
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="h-16 border-b border-[#E5E1D8] dark:border-zinc-800 px-4 sm:px-8 flex items-center justify-between gap-8 bg-[#FAF9F6] dark:bg-[#111214] shrink-0">
+      <header className="h-16 border-b border-[#D6C8AF] dark:border-zinc-800 px-4 sm:px-8 flex items-center justify-between gap-8 bg-[#F2E9D8] dark:bg-[#111214] shrink-0">
         {/* Zone 1: Single-element brand wordmark */}
         <button
           type="button"
@@ -655,20 +781,29 @@ export default function App() {
           ESCRITOSIA
         </button>
 
-        {/* Zone 2: 4 single-line text navigation links */}
-        <nav className="flex items-center gap-5 sm:gap-7 text-xs sm:text-sm font-medium text-zinc-600 dark:text-zinc-400 overflow-x-auto">
+        {/* Zone 2: Single-line text navigation links */}
+        <nav className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium text-zinc-600 dark:text-zinc-400 overflow-x-auto">
           {(
             [
               {id: 'editor', label: 'Escritos'},
+              {id: 'community', label: 'Muro'},
               {id: 'folders', label: 'Carpetas'},
               {id: 'library', label: 'Biblioteca'},
-              {id: 'sync', label: 'Sincronización'},
+              {
+                id: 'sync',
+                label: unreadCount > 0 ? `Cuenta y Seguridad (${unreadCount})` : 'Cuenta y Seguridad',
+              },
             ] as const
           ).map((nav) => (
             <button
               key={nav.id}
               type="button"
-              onClick={() => setActiveTab(nav.id)}
+              onClick={() => {
+                if (nav.id === 'sync' && activeTab !== 'sync') {
+                  setSafetySubTab('sync');
+                }
+                setActiveTab(nav.id);
+              }}
               className={`py-1 whitespace-nowrap shrink-0 transition border-b-2 ${
                 activeTab === nav.id
                   ? 'border-[#1E40AF] dark:border-blue-400 text-[#18181B] dark:text-white font-semibold'
@@ -713,6 +848,58 @@ export default function App() {
         </div>
       )}
 
+      {/* Account Suspension Notice Banner */}
+      {authSession.user.accountStatus !== 'active' && (
+        <div className="bg-rose-50 dark:bg-rose-950/50 border-b border-rose-200 dark:border-rose-900 px-4 sm:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-900 dark:text-rose-100">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            <span>
+              <strong>
+                {authSession.user.accountStatus === 'permanently_suspended'
+                  ? 'Cuenta con suspensión definitiva'
+                  : 'Cuenta con suspensión temporal'}
+              </strong>
+              {authSession.user.suspendedUntil
+                ? ` hasta el ${new Date(authSession.user.suspendedUntil).toLocaleString('es-AR')}.`
+                : '.'}{' '}
+              {authSession.user.suspensionReason || 'Revisa tus notificaciones y presenta una apelación si corresponde.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSafetySubTab('notifications');
+              setActiveTab('sync');
+            }}
+            className="px-3 py-1 text-xs font-medium rounded-md bg-rose-700 text-white whitespace-nowrap"
+          >
+            Ver notificación y apelar
+          </button>
+        </div>
+      )}
+
+      {/* Policy Re-acceptance Banner */}
+      {pendingPoliciesCount > 0 && (
+        <div className="bg-blue-50 dark:bg-blue-950/40 border-b border-blue-200 dark:border-blue-900 px-4 sm:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-950 dark:text-blue-100">
+          <div className="flex items-center gap-2">
+            <Scale className="w-4 h-4 shrink-0" />
+            <span>
+              Actualizamos {pendingPoliciesCount} documento(s) del Centro legal y de seguridad. Revisa los cambios y confirma tu aceptación.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSafetySubTab('legal');
+              setActiveTab('sync');
+            }}
+            className="px-3 py-1 text-xs font-medium rounded-md bg-[#1E40AF] text-white whitespace-nowrap"
+          >
+            Revisar y aceptar
+          </button>
+        </div>
+      )}
+
       {loading ? (
         <div className="flex-1 flex items-center justify-center text-sm text-zinc-500 dark:text-zinc-400">
           Abriendo tu taller privado...
@@ -721,8 +908,11 @@ export default function App() {
         <div className="flex-1 flex flex-col">
           {activeTab === 'editor' && (
             <EditorWorkspace
+              authToken={authSession.token}
+              currentUser={authSession.user}
               authorName={account.authorName || authSession.user.authorName}
               documents={documents}
+              sharedDocs={sharedDocs}
               folders={folders}
               images={images}
               activeDocId={activeDoc?.id ?? null}
@@ -732,6 +922,8 @@ export default function App() {
               onSelectDoc={(id) => setActiveDocId(id)}
               onCreateDoc={handleCreateDoc}
               onUpdateDoc={handleUpdateDoc}
+              onApplyServerDoc={handleApplyServerDoc}
+              onUpdateSharedDoc={handleUpdateSharedDoc}
               onDeleteDoc={handleDeleteDoc}
               onToggleDocOffline={handleToggleDocOffline}
               onOpenAIStudio={() => setAiModalContext({mode: 'editor', folder: null})}
@@ -743,6 +935,16 @@ export default function App() {
               }}
               onRetrySync={() => performSync()}
               onSignOut={() => handleSignOut(false)}
+            />
+          )}
+
+          {activeTab === 'community' && (
+            <CommunityHubView
+              authToken={authSession.token}
+              currentUser={authSession.user}
+              isOnline={effectivelyOnline}
+              darkMode={darkMode}
+              onToggleDarkMode={() => setDarkMode((d) => !d)}
             />
           )}
 
@@ -798,8 +1000,20 @@ export default function App() {
           )}
 
           {activeTab === 'sync' && (
-            <SyncAndDevicesView
+            <AccountSafetyHubView
+              initialSubTab={safetySubTab}
               authToken={authSession.token}
+              currentUser={authSession.user}
+              onUserUpdated={(updatedUser, newToken) => {
+                setAuthSession((prev) =>
+                  prev
+                    ? {
+                        token: newToken ?? prev.token,
+                        user: updatedUser,
+                      }
+                    : prev
+                );
+              }}
               account={account}
               documents={documents}
               deviceId={deviceId}

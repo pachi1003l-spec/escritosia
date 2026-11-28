@@ -75,8 +75,8 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-      <div className="w-full max-w-5xl rounded-xl bg-[#FAF9F6] dark:bg-zinc-900 border border-[#E5E1D8] dark:border-zinc-800 text-[#18181B] dark:text-zinc-100 p-6 shadow-2xl max-h-[90vh] flex flex-col">
-        <div className="flex items-start justify-between gap-4 border-b border-[#E5E1D8] dark:border-zinc-800 pb-4 shrink-0">
+      <div className="w-full max-w-5xl rounded-xl bg-[#F2E9D8] dark:bg-zinc-900 border border-[#D6C8AF] dark:border-zinc-800 text-[#18181B] dark:text-zinc-100 p-6 shadow-2xl max-h-[90vh] flex flex-col">
+        <div className="flex items-start justify-between gap-4 border-b border-[#D6C8AF] dark:border-zinc-800 pb-4 shrink-0">
           <div>
             <h2 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
               Control de versiones y conflictos
@@ -88,13 +88,13 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
 
           <div className="flex items-center gap-3">
             {conflict && (
-              <div className="flex items-center gap-1 p-1 rounded-lg bg-[#F1EFEA] dark:bg-zinc-800">
+              <div className="flex items-center gap-1 p-1 rounded-lg bg-[#E8DCC6] dark:bg-zinc-800">
                 <button
                   type="button"
                   onClick={() => setActiveTab('conflict')}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition whitespace-nowrap ${
                     activeTab === 'conflict'
-                      ? 'bg-white dark:bg-zinc-900 text-[#18181B] dark:text-white shadow-sm'
+                      ? 'bg-[#FAF4E8] dark:bg-zinc-900 text-[#18181B] dark:text-white shadow-sm'
                       : 'text-zinc-600 dark:text-zinc-400'
                   }`}
                 >
@@ -105,7 +105,7 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
                   onClick={() => setActiveTab('history')}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition whitespace-nowrap ${
                     activeTab === 'history'
-                      ? 'bg-white dark:bg-zinc-900 text-[#18181B] dark:text-white shadow-sm'
+                      ? 'bg-[#FAF4E8] dark:bg-zinc-900 text-[#18181B] dark:text-white shadow-sm'
                       : 'text-zinc-600 dark:text-zinc-400'
                   }`}
                 >
@@ -152,7 +152,7 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
               </div>
 
               {mergeMode ? (
-                <div className="space-y-4 rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5">
+                <div className="space-y-4 rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-950 p-5">
                   <div>
                     <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
                       Título combinado
@@ -161,7 +161,7 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
                       type="text"
                       value={mergedTitle}
                       onChange={(e) => setMergedTitle(e.target.value)}
-                      className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 px-3 py-2 text-base font-editorial font-semibold"
+                      className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 px-3 py-2 text-base font-editorial font-semibold"
                     />
                   </div>
                   <div>
@@ -172,7 +172,7 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
                       rows={11}
                       value={mergedContent}
                       onChange={(e) => setMergedContent(e.target.value)}
-                      className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 p-4 text-sm leading-relaxed font-editorial"
+                      className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 p-4 text-sm leading-relaxed font-editorial"
                     />
                   </div>
                   <div className="flex justify-end gap-3">
@@ -189,9 +189,9 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5 flex flex-col justify-between">
+                  <div className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-950 p-5 flex flex-col justify-between">
                     <div>
-                      <div className="flex items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400 pb-3 border-b border-[#E5E1D8] dark:border-zinc-800">
+                      <div className="flex items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400 pb-3 border-b border-[#D6C8AF] dark:border-zinc-800">
                         <span className="font-semibold text-[#18181B] dark:text-zinc-100">
                           Tu versión local ({document.lastEditedDevice})
                         </span>
@@ -236,9 +236,9 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
                     </button>
                   </div>
 
-                  <div className="rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5 flex flex-col justify-between">
+                  <div className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-950 p-5 flex flex-col justify-between">
                     <div>
-                      <div className="flex items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400 pb-3 border-b border-[#E5E1D8] dark:border-zinc-800">
+                      <div className="flex items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400 pb-3 border-b border-[#D6C8AF] dark:border-zinc-800">
                         <span className="font-semibold text-[#18181B] dark:text-zinc-100">
                           Versión del servidor ({conflict.deviceName})
                         </span>
@@ -278,7 +278,7 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
                       type="button"
                       disabled={resolving}
                       onClick={() => void handleAction('keep-remote')}
-                      className="mt-5 w-full px-4 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 disabled:opacity-50"
+                      className="mt-5 w-full px-4 py-2 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800 disabled:opacity-50"
                     >
                       Conservar versión del servidor
                     </button>
@@ -286,7 +286,7 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E5E1D8] dark:border-zinc-800">
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#D6C8AF] dark:border-zinc-800">
                 <p className="text-xs text-zinc-600 dark:text-zinc-400">
                   ¿Prefieres no descartar ningún borrador? Puedes conservar ambos como documentos separados.
                 </p>
@@ -294,7 +294,7 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
                   type="button"
                   disabled={resolving}
                   onClick={() => void handleAction('keep-both')}
-                  className="px-4 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 whitespace-nowrap disabled:opacity-50"
+                  className="px-4 py-2 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800 whitespace-nowrap disabled:opacity-50"
                 >
                   Conservar ambas versiones por separado
                 </button>
@@ -310,7 +310,7 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
                 [...document.history].reverse().map((snap, idx) => (
                   <div
                     key={`${snap.version}-${idx}`}
-                    className="rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-white dark:bg-zinc-950 p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-4"
+                    className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-950 p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-4"
                   >
                     <div className="space-y-1.5 min-w-0">
                       <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
@@ -340,7 +340,7 @@ export const ConflictResolverModal: React.FC<ConflictResolverModalProps> = ({
                         onRestoreVersion(document.id, snap);
                         onClose();
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       <span>Recuperar esta versión</span>

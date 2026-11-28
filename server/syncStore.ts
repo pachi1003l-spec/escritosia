@@ -3,24 +3,58 @@ import fs from 'fs';
 import path from 'path';
 import type {
   AccountProfile,
+  AccountStatus,
+  AdminAuditEntry,
+  AgeBracket,
+  AuthUser,
+  CommunityComment,
+  CommunityPost,
   Folder,
   ImageProviderInfo,
+  LegalDocumentId,
+  LegalDocumentRecord,
   LibraryImage,
   LiteraryDocument,
+  ModerationAppeal,
+  ModerationReport,
+  ModerationSanction,
+  NotificationPreferences,
+  PolicyConsentRecord,
+  PrivacyArCoRequest,
+  PrivacySettings,
   SyncPushRequest,
   SyncPushResponse,
+  UserNotification,
+  UserRole,
 } from '../src/types/escritosia.ts';
 import {hashPassword, verifyPassword} from './auth.ts';
+import {createInitialLegalDocuments} from './legalDefaults.ts';
+import type {StoredPushSubscription} from './notifications.ts';
 
 export interface StoredUser {
   id: string;
   authorName: string;
   email: string;
   passwordHash: string;
+  role: UserRole;
+  ageBracket: AgeBracket;
+  isMinor: boolean;
+  bio: string;
+  accountStatus: AccountStatus;
+  suspendedUntil?: string | null;
+  suspensionReason?: string | null;
+  privacySettings: PrivacySettings;
+  notificationPreferences: NotificationPreferences;
+  acceptedPolicies: PolicyConsentRecord[];
+  blockedUserIds: string[];
+  mutedUserIds: string[];
+  followingUserIds: string[];
+  savedPostIds: string[];
+  pushSubscriptions: StoredPushSubscription[];
   createdAt: string;
 }
 
-interface UserWorkspace {
+export interface UserWorkspace {
   account: AccountProfile;
   documents: LiteraryDocument[];
   folders: Folder[];
@@ -33,9 +67,28 @@ interface UserWorkspace {
   };
 }
 
-interface ServerDatabase {
+export interface StoredCommunityPost extends Omit<CommunityPost, 'likedByMe' | 'savedByMe' | 'likesCount' | 'savesCount' | 'commentsCount' | 'ageRestrictedForViewer'> {
+  likedByUserIds: string[];
+  savedByUserIds: string[];
+  viewedByKeys: string[];
+}
+
+export interface ServerDatabase {
   users: StoredUser[];
   workspaces: Record<string, UserWorkspace>;
+  publications: StoredCommunityPost[];
+  comments: CommunityComment[];
+  reports: ModerationReport[];
+  sanctions: ModerationSanction[];
+  appeals: ModerationAppeal[];
+  notifications: UserNotification[];
+  legalDocuments: LegalDocumentRecord[];
+  privacyRequests: PrivacyArCoRequest[];
+  auditLogs: AdminAuditEntry[];
+  securityConfig: {
+    adminClaimed: boolean;
+    adminPasscodeHash?: string;
+  };
 }
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -45,7 +98,85 @@ function todayKey(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+export function defaultPrivacySettings(isMinor: boolean): PrivacySettings {
+  if (isMinor) {
+    return {
+      profileVisibility: 'private',
+      defaultPostVisibility: 'private',
+      allowCommentsFrom: 'none',
+      allowCollaboratorInvites: false,
+      showStatsPublicly: false,
+    };
+  }
+  return {
+    profileVisibility: 'community',
+    defaultPostVisibility: 'private',
+    allowCommentsFrom: 'everyone',
+    allowCollaboratorInvites: true,
+    showStatsPublicly: true,
+  };
+}
+
+export function defaultNotificationPreferences(): NotificationPreferences {
+  return {
+    likes: true,
+    comments: true,
+    newFollowers: true,
+    collabInvites: true,
+    workActivity: true,
+    platformUpdates: true,
+    channels: {
+      inApp: true,
+      email: true,
+      push: true,
+    },
+  };
+}
+
+export function normalizeUserRecord(u: Partial<StoredUser> & {id: string; email: string; authorName: string; passwordHash: string; createdAt: string}): StoredUser {
+  const ageBracket: AgeBracket =
+    u.ageBracket === 'teen-16-17' || u.ageBracket === 'minor-13-15' || u.ageBracket === 'under-13'
+      ? u.ageBracket
+      : 'adult';
+  const isMinor = ageBracket !== 'adult';
+  const now = new Date().toISOString();
+
+  // Auto-lift expired temporary suspensions cleanly
+  let accountStatus: AccountStatus = u.accountStatus ?? 'active';
+  let suspendedUntil = u.suspendedUntil ?? null;
+  let suspensionReason = u.suspensionReason ?? null;
+  if (accountStatus === 'temporarily_suspended' && suspendedUntil && suspendedUntil <= now) {
+    accountStatus = 'active';
+    suspendedUntil = null;
+    suspensionReason = null;
+  }
+
+  return {
+    id: u.id,
+    authorName: u.authorName,
+    email: u.email,
+    passwordHash: u.passwordHash,
+    role: u.role === 'admin' || u.role === 'moderator' ? u.role : 'user',
+    ageBracket,
+    isMinor,
+    bio: typeof u.bio === 'string' ? u.bio : '',
+    accountStatus,
+    suspendedUntil,
+    suspensionReason,
+    privacySettings: u.privacySettings ?? defaultPrivacySettings(isMinor),
+    notificationPreferences: u.notificationPreferences ?? defaultNotificationPreferences(),
+    acceptedPolicies: Array.isArray(u.acceptedPolicies) ? u.acceptedPolicies : [],
+    blockedUserIds: Array.isArray(u.blockedUserIds) ? u.blockedUserIds : [],
+    mutedUserIds: Array.isArray(u.mutedUserIds) ? u.mutedUserIds : [],
+    followingUserIds: Array.isArray(u.followingUserIds) ? u.followingUserIds : [],
+    savedPostIds: Array.isArray(u.savedPostIds) ? u.savedPostIds : [],
+    pushSubscriptions: Array.isArray(u.pushSubscriptions) ? u.pushSubscriptions : [],
+    createdAt: u.createdAt,
+  };
+}
+
 function createEmptyPrivateWorkspace(user: {
+  id: string;
   authorName: string;
   email: string;
 }): UserWorkspace {
@@ -74,7 +205,7 @@ function createEmptyPrivateWorkspace(user: {
 
   const firstDocId = `doc-${crypto.randomUUID().slice(0, 8)}`;
   const welcomeContent =
-    'Este cuaderno pertenece exclusivamente a tu cuenta privada.\n\nTodo lo que escribas aquí se guarda primero en tu dispositivo para trabajar sin conexión y se sincroniza de forma privada únicamente cuando inicias sesión.';
+    'Este cuaderno pertenece exclusivamente a tu cuenta privada.\n\nTodo lo que escribas aquí se guarda primero en tu dispositivo para trabajar sin conexión y se sincroniza de forma privada únicamente cuando inicias sesión. Cuando quieras compartir una obra con la comunidad, puedes configurar su visibilidad, clasificación por edad y advertencias desde el editor.';
 
   const documents: LiteraryDocument[] = [
     {
@@ -94,6 +225,18 @@ function createEmptyPrivateWorkspace(user: {
       serverUpdatedAt: now,
       lastEditedDevice: 'Taller inicial',
       syncStatus: 'synced',
+      ownerUserId: user.id,
+      ownerAuthorName: user.authorName,
+      visibility: 'private',
+      publishDestination: 'none',
+      commentPolicy: 'everyone',
+      ageRating: 'ATP',
+      contentWarnings: [],
+      contentCategory: 'permitido',
+      collaborators: [],
+      archived: false,
+      publishedPostId: null,
+      moderationStatus: 'ok',
       history: [
         {
           version: 1,
@@ -166,55 +309,132 @@ function createEmptyPrivateWorkspace(user: {
   };
 }
 
-function loadDb(): ServerDatabase {
+function emptyDb(): ServerDatabase {
+  return {
+    users: [],
+    workspaces: {},
+    publications: [],
+    comments: [],
+    reports: [],
+    sanctions: [],
+    appeals: [],
+    notifications: [],
+    legalDocuments: createInitialLegalDocuments(),
+    privacyRequests: [],
+    auditLogs: [],
+    securityConfig: {
+      adminClaimed: false,
+    },
+  };
+}
+
+export function loadDb(): ServerDatabase {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, {recursive: true});
   }
   if (!fs.existsSync(DB_PATH)) {
-    const empty: ServerDatabase = {users: [], workspaces: {}};
-    fs.writeFileSync(DB_PATH, JSON.stringify(empty, null, 2), 'utf-8');
-    return empty;
+    const fresh = emptyDb();
+    fs.writeFileSync(DB_PATH, JSON.stringify(fresh, null, 2), 'utf-8');
+    return fresh;
   }
   try {
     const raw = fs.readFileSync(DB_PATH, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<ServerDatabase>;
     if (!Array.isArray(parsed.users) || typeof parsed.workspaces !== 'object' || !parsed.workspaces) {
-      const empty: ServerDatabase = {users: [], workspaces: {}};
-      fs.writeFileSync(DB_PATH, JSON.stringify(empty, null, 2), 'utf-8');
-      return empty;
+      const fresh = emptyDb();
+      fs.writeFileSync(DB_PATH, JSON.stringify(fresh, null, 2), 'utf-8');
+      return fresh;
     }
-    return parsed as ServerDatabase;
+
+    const db: ServerDatabase = {
+      users: parsed.users.map((u) => normalizeUserRecord(u)),
+      workspaces: parsed.workspaces,
+      publications: Array.isArray(parsed.publications) ? parsed.publications : [],
+      comments: Array.isArray(parsed.comments) ? parsed.comments : [],
+      reports: Array.isArray(parsed.reports) ? parsed.reports : [],
+      sanctions: Array.isArray(parsed.sanctions) ? parsed.sanctions : [],
+      appeals: Array.isArray(parsed.appeals) ? parsed.appeals : [],
+      notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+      legalDocuments:
+        Array.isArray(parsed.legalDocuments) && parsed.legalDocuments.length >= 6
+          ? parsed.legalDocuments
+          : createInitialLegalDocuments(),
+      privacyRequests: Array.isArray(parsed.privacyRequests) ? parsed.privacyRequests : [],
+      auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+      securityConfig: parsed.securityConfig ?? {
+        adminClaimed: parsed.users.some((u) => u.role === 'admin'),
+      },
+    };
+    return db;
   } catch {
-    const empty: ServerDatabase = {users: [], workspaces: {}};
-    fs.writeFileSync(DB_PATH, JSON.stringify(empty, null, 2), 'utf-8');
-    return empty;
+    const fresh = emptyDb();
+    fs.writeFileSync(DB_PATH, JSON.stringify(fresh, null, 2), 'utf-8');
+    return fresh;
   }
 }
 
-function saveDb(db: ServerDatabase): void {
+export function saveDb(db: ServerDatabase): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, {recursive: true});
   }
   fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2), 'utf-8');
 }
 
-function requireUserWorkspace(db: ServerDatabase, userId: string): UserWorkspace {
+export function requireUserWorkspace(db: ServerDatabase, userId: string): UserWorkspace {
   const user = db.users.find((u) => u.id === userId);
   if (!user) {
     throw new Error('Cuenta no encontrada o eliminada.');
   }
   if (!db.workspaces[userId]) {
-    db.workspaces[userId] = createEmptyPrivateWorkspace(user);
+    db.workspaces[userId] = createEmptyPrivateWorkspace({
+      id: user.id,
+      authorName: user.authorName,
+      email: user.email,
+    });
     saveDb(db);
   }
   return db.workspaces[userId];
+}
+
+export function toPublicAuthUser(db: ServerDatabase, user: StoredUser): AuthUser {
+  const pendingPolicyUpdates: LegalDocumentId[] = [];
+  for (const doc of db.legalDocuments) {
+    if (!doc.requiresReacceptance) continue;
+    const accepted = user.acceptedPolicies.find((p) => p.docId === doc.id);
+    if (!accepted || accepted.version !== doc.version) {
+      pendingPolicyUpdates.push(doc.id);
+    }
+  }
+  const unreadNotificationsCount = db.notifications.filter(
+    (n) => n.userId === user.id && !n.read
+  ).length;
+
+  return {
+    id: user.id,
+    authorName: user.authorName,
+    email: user.email,
+    role: user.role,
+    ageBracket: user.ageBracket,
+    isMinor: user.isMinor,
+    accountStatus: user.accountStatus,
+    suspendedUntil: user.suspendedUntil ?? null,
+    suspensionReason: user.suspensionReason ?? null,
+    bio: user.bio,
+    privacySettings: user.privacySettings,
+    notificationPreferences: user.notificationPreferences,
+    acceptedPolicies: user.acceptedPolicies,
+    pendingPolicyUpdates,
+    unreadNotificationsCount,
+  };
 }
 
 export function registerUser(params: {
   authorName: string;
   email: string;
   password: string;
-}): {id: string; authorName: string; email: string} {
+  ageBracket?: AgeBracket;
+  acceptedPolicyIds?: LegalDocumentId[];
+}): AuthUser {
   const db = loadDb();
   const normalizedEmail = params.email.trim().toLowerCase();
   const cleanedName = params.authorName.trim();
@@ -223,44 +443,85 @@ export function registerUser(params: {
     throw new Error('Ya existe una cuenta registrada con ese correo electrónico.');
   }
 
+  const ageBracket: AgeBracket =
+    params.ageBracket === 'teen-16-17' ||
+    params.ageBracket === 'minor-13-15' ||
+    params.ageBracket === 'under-13'
+      ? params.ageBracket
+      : 'adult';
+  const isMinor = ageBracket !== 'adult';
+  const now = new Date().toISOString();
+
+  const acceptedSet = new Set<LegalDocumentId>(params.acceptedPolicyIds ?? ['terms', 'privacy']);
+  const acceptedPolicies: PolicyConsentRecord[] = db.legalDocuments
+    .filter((doc) => acceptedSet.has(doc.id))
+    .map((doc) => ({
+      docId: doc.id,
+      version: doc.version,
+      acceptedAt: now,
+    }));
+
   const userId = `usr-${crypto.randomUUID().slice(0, 12)}`;
   const newUser: StoredUser = {
     id: userId,
     authorName: cleanedName,
     email: normalizedEmail,
     passwordHash: hashPassword(params.password),
-    createdAt: new Date().toISOString(),
+    role: 'user',
+    ageBracket,
+    isMinor,
+    bio: '',
+    accountStatus: 'active',
+    suspendedUntil: null,
+    suspensionReason: null,
+    privacySettings: defaultPrivacySettings(isMinor),
+    notificationPreferences: defaultNotificationPreferences(),
+    acceptedPolicies,
+    blockedUserIds: [],
+    mutedUserIds: [],
+    followingUserIds: [],
+    savedPostIds: [],
+    pushSubscriptions: [],
+    createdAt: now,
   };
 
   db.users.push(newUser);
   db.workspaces[userId] = createEmptyPrivateWorkspace({
+    id: userId,
     authorName: cleanedName,
     email: normalizedEmail,
   });
   saveDb(db);
 
-  return {
-    id: newUser.id,
-    authorName: newUser.authorName,
-    email: newUser.email,
-  };
+  return toPublicAuthUser(db, newUser);
 }
 
 export function authenticateUser(params: {
   email: string;
   password: string;
-}): {id: string; authorName: string; email: string} {
+}): AuthUser {
   const db = loadDb();
   const normalizedEmail = params.email.trim().toLowerCase();
-  const user = db.users.find((u) => u.email === normalizedEmail);
-  if (!user || !verifyPassword(params.password, user.passwordHash)) {
+  const idx = db.users.findIndex((u) => u.email === normalizedEmail);
+  if (idx === -1 || !verifyPassword(params.password, db.users[idx].passwordHash)) {
     throw new Error('Correo electrónico o contraseña incorrectos.');
   }
-  return {
-    id: user.id,
-    authorName: user.authorName,
-    email: user.email,
-  };
+  const user = normalizeUserRecord(db.users[idx]);
+  db.users[idx] = user;
+  saveDb(db);
+  return toPublicAuthUser(db, user);
+}
+
+export function getAuthUserById(userId: string): AuthUser | null {
+  const db = loadDb();
+  const idx = db.users.findIndex((u) => u.id === userId);
+  if (idx === -1) return null;
+  const user = normalizeUserRecord(db.users[idx]);
+  if (user.accountStatus !== db.users[idx].accountStatus) {
+    db.users[idx] = user;
+    saveDb(db);
+  }
+  return toPublicAuthUser(db, user);
 }
 
 export function userExists(userId: string): boolean {
@@ -329,13 +590,14 @@ export function incrementImageUsage(
 export function applySyncPush(userId: string, payload: SyncPushRequest): SyncPushResponse {
   const db = loadDb();
   const ws = requireUserWorkspace(db, userId);
+  const user = db.users.find((u) => u.id === userId)!;
   const now = new Date().toISOString();
   const acceptedDocIds: string[] = [];
   const conflicts: SyncPushResponse['conflicts'] = [];
   const seenSet = new Set(ws.processedMutationIds);
 
   for (const item of payload.folders ?? []) {
-    if (seenSet.has(item.mutationId)) continue;
+    if (!item || !item.folder || seenSet.has(item.mutationId)) continue;
     seenSet.add(item.mutationId);
     const existingIdx = ws.folders.findIndex((f) => f.id === item.folder.id);
     if (existingIdx === -1) {
@@ -363,7 +625,7 @@ export function applySyncPush(userId: string, payload: SyncPushRequest): SyncPus
   }
 
   for (const item of payload.images ?? []) {
-    if (seenSet.has(item.mutationId)) continue;
+    if (!item || !item.image || seenSet.has(item.mutationId)) continue;
     seenSet.add(item.mutationId);
     const existingIdx = ws.images.findIndex((img) => img.id === item.image.id);
     if (existingIdx === -1) {
@@ -384,6 +646,7 @@ export function applySyncPush(userId: string, payload: SyncPushRequest): SyncPus
   }
 
   for (const item of payload.documents ?? []) {
+    if (!item || !item.doc) continue;
     const incoming = item.doc;
     if (seenSet.has(item.mutationId)) {
       acceptedDocIds.push(incoming.id);
@@ -396,6 +659,8 @@ export function applySyncPush(userId: string, payload: SyncPushRequest): SyncPus
       const nextVersion = 1;
       const savedDoc: LiteraryDocument = {
         ...incoming,
+        ownerUserId: userId,
+        ownerAuthorName: user.authorName,
         cloudOnly: false,
         version: nextVersion,
         baseVersion: nextVersion,
@@ -452,8 +717,14 @@ export function applySyncPush(userId: string, payload: SyncPushRequest): SyncPus
             note: `Sincronizado desde ${payload.deviceName}`,
           },
         ];
+        // Preserve authoritative server moderation state
         ws.documents[existingIdx] = {
           ...incoming,
+          ownerUserId: serverDoc.ownerUserId ?? userId,
+          ownerAuthorName: serverDoc.ownerAuthorName ?? user.authorName,
+          moderationStatus: serverDoc.moderationStatus ?? 'ok',
+          moderationNote: serverDoc.moderationNote ?? null,
+          publishedPostId: serverDoc.publishedPostId ?? incoming.publishedPostId ?? null,
           cloudOnly: false,
           version: nextVersion,
           baseVersion: nextVersion,
@@ -464,12 +735,28 @@ export function applySyncPush(userId: string, payload: SyncPushRequest): SyncPus
           history: mergedHistory,
         };
         acceptedDocIds.push(incoming.id);
+
+        // Keep community publication text synced if this doc is published & not moderated
+        if (ws.documents[existingIdx].publishedPostId) {
+          const postIdx = db.publications.findIndex(
+            (p) => p.id === ws.documents[existingIdx].publishedPostId && p.authorUserId === userId
+          );
+          if (postIdx !== -1 && db.publications[postIdx].moderationStatus === 'ok') {
+            db.publications[postIdx].title = incoming.title || 'Sin título';
+            db.publications[postIdx].content = incoming.content;
+            db.publications[postIdx].excerpt = incoming.content.slice(0, 260);
+            db.publications[postIdx].updatedAt = now;
+          }
+        }
       }
     }
   }
 
   for (const docId of payload.deletedDocIds ?? []) {
     ws.documents = ws.documents.filter((d) => d.id !== docId);
+    db.publications = db.publications.filter(
+      (p) => !(p.docId === docId && p.authorUserId === userId)
+    );
   }
 
   ws.account.lastSyncAt = now;
@@ -527,6 +814,9 @@ export function resolveDocumentConflict(
       lastEditedDevice: params.deviceName,
       syncStatus: 'synced',
       conflictRemote: null,
+      publishedPostId: null,
+      visibility: 'private',
+      publishDestination: 'none',
       history: [
         {
           version: 1,

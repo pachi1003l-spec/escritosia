@@ -3,16 +3,73 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import type {
+  AgeBracket,
+  AgeRating,
+  AppealStatus,
   ArtisticStyle,
   AspectRatio,
+  CommentPolicy,
+  ContentWarningTag,
+  DocumentVisibility,
   ImageProviderInfo,
+  LegalDocumentId,
+  PrivacyArCoRequest,
+  ReportReason,
+  ReportTargetType,
+  SanctionLevel,
   SyncPushRequest,
+  UserRole,
 } from './src/types/escritosia.ts';
 import {
   type AuthenticatedRequest,
   requireAuth,
   signAuthToken,
 } from './server/auth.ts';
+import {
+  acceptPoliciesForUser,
+  addCommentToPost,
+  assertAccountCanMutate,
+  changeUserRoleByAdmin,
+  claimInitialAdminRole,
+  createModerationReport,
+  createPrivacyArCoRequest,
+  deleteUserAccount,
+  exportUserPersonalData,
+  getAdminBootstrapStatus,
+  getAdminRestrictedDashboardData,
+  getAuthorPersonalStats,
+  getBlockedAndMutedList,
+  getCollaborativeDocsForUser,
+  getCommunityFeed,
+  getCommunityPostDetail,
+  getModerationDashboardData,
+  getPublicAuthorProfile,
+  getUserPrivacyRequests,
+  getUserSafetyInbox,
+  listLegalDocuments,
+  manageDocumentCollaborator,
+  markNotificationAsRead,
+  processModerationAction,
+  publishDocumentToCommunity,
+  registerPushSubscription,
+  removePushSubscription,
+  resolveAppealByModerator,
+  resolvePrivacyRequestByStaff,
+  retryNotificationDelivery,
+  revokeSanctionByAdmin,
+  submitAppeal,
+  toggleBlockUser,
+  toggleFollowAuthor,
+  toggleLikeOnPost,
+  toggleMuteUser,
+  toggleSaveOnPost,
+  updateCollaborativeDoc,
+  updateLegalDocumentByAdmin,
+  updateNotificationPreferencesForUser,
+  updatePrivacyAndBio,
+  updateSanctionByAdmin,
+} from './server/communityModerationStore.ts';
+import {getVapidConfig} from './server/notifications.ts';
 import {
   getImageProviderAdapter,
   getImageProvidersInfo,
@@ -21,6 +78,7 @@ import {
 import {
   applySyncPush,
   authenticateUser,
+  getAuthUserById,
   getImageSettings,
   getServerState,
   incrementImageUsage,
@@ -28,7 +86,6 @@ import {
   resolveDocumentConflict,
   simulateRemoteDeviceEdit,
   updateImageSettings,
-  userExists,
 } from './server/syncStore.ts';
 
 const PORT = 3000;
@@ -36,7 +93,7 @@ const app = express();
 
 app.use(express.json({limit: '12mb'}));
 
-// Anti-abuse sliding-window rate limiter for AI image generation (24.7)
+// Anti-abuse sliding-window rate limiter
 const rateBuckets = new Map<string, number[]>();
 const RATE_WINDOW_MS = 60_000;
 const MAX_REQUESTS_PER_MINUTE = 6;
@@ -62,24 +119,59 @@ function checkRateLimit(clientKey: string): {allowed: true} | {allowed: false; r
   return {allowed: true};
 }
 
+// General anti-spam limiter for community posts/comments/reports
+const socialBuckets = new Map<string, number[]>();
+function checkSocialRateLimit(key: string, maxPerMinute = 20): boolean {
+  const now = Date.now();
+  const list = (socialBuckets.get(key) ?? []).filter((ts) => now - ts < 60_000);
+  if (list.length >= maxPerMinute) return false;
+  list.push(now);
+  socialBuckets.set(key, list);
+  return true;
+}
+
 function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
+function sendError(res: express.Response, err: unknown, fallbackStatus = 400): void {
+  const msg = err instanceof Error ? err.message : 'Error inesperado en la solicitud.';
+  const isForbidden =
+    msg.includes('Acceso denegado') ||
+    msg.includes('Solo un Administrador') ||
+    msg.includes('Contenido restringido') ||
+    msg.includes('suspendida') ||
+    msg.includes('bloqueo') ||
+    msg.includes('reservada para seguidores') ||
+    msg.includes('Solo cuentas con permiso') ||
+    msg.includes('No tienes acceso');
+  const status = isForbidden ? 403 : fallbackStatus;
+  res.status(status).json({error: msg});
 }
 
 app.get('/api/health', (_req, res) => {
   res.json({ok: true, service: 'ESCRITOSIA', timestamp: new Date().toISOString()});
 });
 
-// Authentication routes (mandatory private registration & sign-in)
+// Public read of Legal Center documents so users can read them before registering
+app.get('/api/legal/documents', (_req, res) => {
+  res.json({documents: listLegalDocuments()});
+});
+
+// Authentication routes (mandatory private registration & express policy consent)
 app.post('/api/auth/register', (req, res) => {
   try {
-    const {authorName, email, password, privacyAccepted} = req.body ?? {};
-    if (privacyAccepted !== true) {
-      res.status(400).json({error: 'Debes confirmar la política de privacidad para crear tu cuenta.'});
+    const {authorName, email, password, privacyAccepted, termsAccepted, ageBracket, acceptedPolicyIds} =
+      req.body ?? {};
+    if (privacyAccepted !== true || (termsAccepted !== undefined && termsAccepted !== true)) {
+      res.status(400).json({
+        error:
+          'Debes aceptar expresamente los Términos y condiciones y la Política de privacidad para crear tu cuenta.',
+      });
       return;
     }
     if (typeof authorName !== 'string' || authorName.trim().length < 2) {
-      res.status(400).json({error: 'Ingresa un nombre de al menos 2 caracteres.'});
+      res.status(400).json({error: 'Ingresa un nombre o seudónimo de al menos 2 caracteres.'});
       return;
     }
     if (typeof email !== 'string' || !isValidEmail(email)) {
@@ -91,17 +183,38 @@ app.post('/api/auth/register', (req, res) => {
       return;
     }
 
-    const user = registerUser({authorName, email, password});
+    const validAgeBracket: AgeBracket =
+      ageBracket === 'teen-16-17' || ageBracket === 'minor-13-15' || ageBracket === 'under-13'
+        ? ageBracket
+        : 'adult';
+
+    const validPolicies: LegalDocumentId[] = Array.isArray(acceptedPolicyIds)
+      ? acceptedPolicyIds.filter(
+          (id): id is LegalDocumentId =>
+            id === 'terms' ||
+            id === 'privacy' ||
+            id === 'coexistence' ||
+            id === 'content' ||
+            id === 'intellectual_property' ||
+            id === 'moderation'
+        )
+      : ['terms', 'privacy'];
+
+    const user = registerUser({
+      authorName,
+      email,
+      password,
+      ageBracket: validAgeBracket,
+      acceptedPolicyIds: validPolicies,
+    });
     const token = signAuthToken({
       uid: user.id,
       email: user.email,
       authorName: user.authorName,
+      role: user.role,
     });
 
-    res.status(201).json({
-      token,
-      user,
-    });
+    res.status(201).json({token, user});
   } catch (err) {
     res.status(400).json({
       error: err instanceof Error ? err.message : 'No se pudo completar el registro.',
@@ -122,12 +235,10 @@ app.post('/api/auth/login', (req, res) => {
       uid: user.id,
       email: user.email,
       authorName: user.authorName,
+      role: user.role,
     });
 
-    res.json({
-      token,
-      user,
-    });
+    res.json({token, user});
   } catch (err) {
     res.status(401).json({
       error: err instanceof Error ? err.message : 'Credenciales inválidas.',
@@ -136,18 +247,37 @@ app.post('/api/auth/login', (req, res) => {
 });
 
 app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
-  const auth = req.authUser!;
-  if (!userExists(auth.uid)) {
-    res.status(401).json({error: 'Cuenta no válida.'});
+  const user = getAuthUserById(req.authUser!.uid);
+  if (!user) {
+    res.status(401).json({error: 'Cuenta no válida o eliminada.'});
     return;
   }
-  res.json({
-    user: {
-      id: auth.uid,
-      email: auth.email,
-      authorName: auth.authorName,
-    },
-  });
+  res.json({user});
+});
+
+app.post('/api/legal/accept', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const {docIds} = req.body ?? {};
+    const validIds: LegalDocumentId[] = Array.isArray(docIds)
+      ? docIds.filter(
+          (id): id is LegalDocumentId =>
+            id === 'terms' ||
+            id === 'privacy' ||
+            id === 'coexistence' ||
+            id === 'content' ||
+            id === 'intellectual_property' ||
+            id === 'moderation'
+        )
+      : [];
+    if (validIds.length === 0) {
+      res.status(400).json({error: 'Selecciona al menos una política para aceptar.'});
+      return;
+    }
+    const user = acceptPoliciesForUser(req.authUser!.uid, validIds);
+    res.json({user});
+  } catch (err) {
+    sendError(res, err);
+  }
 });
 
 // Synchronization routes (strictly isolated per authenticated user)
@@ -164,6 +294,7 @@ app.get('/api/sync/state', requireAuth, (req: AuthenticatedRequest, res) => {
 app.post('/api/sync/push', requireAuth, (req: AuthenticatedRequest, res) => {
   try {
     const uid = req.authUser!.uid;
+    assertAccountCanMutate(uid);
     const body = req.body as SyncPushRequest;
     if (!body || typeof body.deviceId !== 'string' || typeof body.deviceName !== 'string') {
       res.status(400).json({error: 'Solicitud de sincronización inválida.'});
@@ -172,13 +303,14 @@ app.post('/api/sync/push', requireAuth, (req: AuthenticatedRequest, res) => {
     const result = applySyncPush(uid, body);
     res.json(result);
   } catch (err) {
-    res.status(500).json({error: err instanceof Error ? err.message : 'Error al sincronizar cambios.'});
+    sendError(res, err, 403);
   }
 });
 
 app.post('/api/sync/resolve', requireAuth, (req: AuthenticatedRequest, res) => {
   try {
     const uid = req.authUser!.uid;
+    assertAccountCanMutate(uid);
     const {docId, resolution, mergedTitle, mergedContent, deviceName, localDoc} = req.body ?? {};
     if (
       typeof docId !== 'string' ||
@@ -201,7 +333,7 @@ app.post('/api/sync/resolve', requireAuth, (req: AuthenticatedRequest, res) => {
     });
     res.json(result);
   } catch (err) {
-    res.status(500).json({error: err instanceof Error ? err.message : 'Error al resolver conflicto.'});
+    sendError(res, err);
   }
 });
 
@@ -223,7 +355,647 @@ app.post('/api/sync/simulate-remote-edit', requireAuth, (req: AuthenticatedReque
     );
     res.json({document: updated});
   } catch (err) {
-    res.status(400).json({error: err instanceof Error ? err.message : 'No se pudo simular la edición.'});
+    sendError(res, err);
+  }
+});
+
+// Privacy, Account Control, Block/Mute & ARCO routes
+app.put('/api/account/privacy', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const user = updatePrivacyAndBio(req.authUser!.uid, req.body ?? {});
+    res.json({user});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.put('/api/account/notification-preferences', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const user = updateNotificationPreferencesForUser(req.authUser!.uid, req.body ?? {});
+    res.json({user});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.get('/api/account/export', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const data = exportUserPersonalData(req.authUser!.uid);
+    res.json(data);
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.get('/api/account/privacy-requests', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    res.json({requests: getUserPrivacyRequests(req.authUser!.uid)});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/account/privacy-requests', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const {requestType, details} = req.body ?? {};
+    if (
+      requestType !== 'acceso' &&
+      requestType !== 'rectificacion' &&
+      requestType !== 'actualizacion' &&
+      requestType !== 'eliminacion'
+    ) {
+      res.status(400).json({error: 'Tipo de solicitud ARCO inválido.'});
+      return;
+    }
+    if (typeof details !== 'string' || details.trim().length < 5) {
+      res.status(400).json({error: 'Describe brevemente tu solicitud de datos personales.'});
+      return;
+    }
+    const created = createPrivacyArCoRequest({
+      userId: req.authUser!.uid,
+      requestType: requestType as PrivacyArCoRequest['requestType'],
+      details,
+    });
+    res.status(201).json({request: created});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.delete('/api/account', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const {password} = req.body ?? {};
+    if (typeof password !== 'string' || !password) {
+      res.status(400).json({error: 'Confirma tu contraseña actual para eliminar la cuenta.'});
+      return;
+    }
+    deleteUserAccount(req.authUser!.uid, password);
+    res.json({deleted: true});
+  } catch (err) {
+    sendError(res, err, 401);
+  }
+});
+
+app.get('/api/safety/blocked-muted', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    res.json(getBlockedAndMutedList(req.authUser!.uid));
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/safety/block', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const {targetUserId, block} = req.body ?? {};
+    if (typeof targetUserId !== 'string') {
+      res.status(400).json({error: 'Usuario objetivo inválido.'});
+      return;
+    }
+    res.json(toggleBlockUser(req.authUser!.uid, targetUserId, block !== false));
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/safety/mute', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const {targetUserId, mute} = req.body ?? {};
+    if (typeof targetUserId !== 'string') {
+      res.status(400).json({error: 'Usuario objetivo inválido.'});
+      return;
+    }
+    res.json(toggleMuteUser(req.authUser!.uid, targetUserId, mute !== false));
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+// Collaborators & Collaborative Works
+app.post('/api/documents/:docId/collaborators', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const {targetEmail, role, action} = req.body ?? {};
+    if (typeof targetEmail !== 'string' || !isValidEmail(targetEmail)) {
+      res.status(400).json({error: 'Ingresa el correo electrónico válido del colaborador.'});
+      return;
+    }
+    const validRole = role === 'lector' ? 'lector' : 'editor';
+    const validAction = action === 'remove' ? 'remove' : 'add';
+    const doc = manageDocumentCollaborator({
+      ownerUserId: req.authUser!.uid,
+      docId: String(req.params.docId),
+      targetEmail,
+      role: validRole,
+      action: validAction,
+    });
+    res.json({document: doc});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.get('/api/collaborative/docs', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    res.json({documents: getCollaborativeDocsForUser(req.authUser!.uid)});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.put('/api/collaborative/docs/:ownerUserId/:docId', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const {title, content} = req.body ?? {};
+    if (typeof title !== 'string' || typeof content !== 'string') {
+      res.status(400).json({error: 'Título y contenido válidos son obligatorios.'});
+      return;
+    }
+    const doc = updateCollaborativeDoc({
+      actorUserId: req.authUser!.uid,
+      ownerUserId: String(req.params.ownerUserId),
+      docId: String(req.params.docId),
+      title,
+      content,
+    });
+    res.json({document: doc});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+// Community: Muro, Rincón, Guardados, Perfiles, Comentarios, Likes, Seguidores & Estadísticas
+app.get('/api/community/feed', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const section = String(req.query.section || 'all');
+    const validSection =
+      section === 'muro' || section === 'rincon' || section === 'saved' || section === 'following'
+        ? section
+        : 'all';
+    const query = typeof req.query.q === 'string' ? req.query.q : '';
+    const posts = getCommunityFeed({
+      viewerUserId: req.authUser!.uid,
+      section: validSection,
+      query,
+    });
+    res.json({posts});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/community/publish', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const {docId, destination, visibility, commentPolicy, ageRating, contentWarnings, archived} =
+      req.body ?? {};
+    if (typeof docId !== 'string') {
+      res.status(400).json({error: 'Documento inválido.'});
+      return;
+    }
+    const validDest = destination === 'muro' || destination === 'rincon' ? destination : 'none';
+    const validVis: DocumentVisibility =
+      visibility === 'public' || visibility === 'followers' || visibility === 'collaborators'
+        ? visibility
+        : 'private';
+    const validCommentPolicy: CommentPolicy =
+      commentPolicy === 'followers' || commentPolicy === 'none' ? commentPolicy : 'everyone';
+    const validAgeRating: AgeRating =
+      ageRating === '13+' || ageRating === '16+' || ageRating === '18+' ? ageRating : 'ATP';
+    const validWarnings: ContentWarningTag[] = Array.isArray(contentWarnings)
+      ? contentWarnings.filter((w): w is ContentWarningTag => typeof w === 'string')
+      : [];
+
+    const result = publishDocumentToCommunity({
+      userId: req.authUser!.uid,
+      docId,
+      destination: validDest,
+      visibility: validVis,
+      commentPolicy: validCommentPolicy,
+      ageRating: validAgeRating,
+      contentWarnings: validWarnings,
+      archived: Boolean(archived),
+    });
+    res.json(result);
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.get('/api/community/posts/:postId', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const detail = getCommunityPostDetail(req.authUser!.uid, String(req.params.postId));
+    res.json(detail);
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/community/posts/:postId/like', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const post = await toggleLikeOnPost(req.authUser!.uid, String(req.params.postId));
+    res.json({post});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/community/posts/:postId/save', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const post = toggleSaveOnPost(req.authUser!.uid, String(req.params.postId));
+    res.json({post});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/community/posts/:postId/comments', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    if (!checkSocialRateLimit(`comment:${req.authUser!.uid}`, 20)) {
+      res.status(429).json({error: 'Demasiados comentarios seguidos. Espera un momento.'});
+      return;
+    }
+    const {content} = req.body ?? {};
+    if (typeof content !== 'string') {
+      res.status(400).json({error: 'Escribe un comentario válido.'});
+      return;
+    }
+    const comment = await addCommentToPost(req.authUser!.uid, String(req.params.postId), content);
+    res.status(201).json({comment});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.get('/api/community/profiles/:userId', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const profile = getPublicAuthorProfile(req.authUser!.uid, String(req.params.userId));
+    res.json({profile});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/community/follow/:userId', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const result = await toggleFollowAuthor(req.authUser!.uid, String(req.params.userId));
+    res.json(result);
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.get('/api/community/stats', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    res.json({stats: getAuthorPersonalStats(req.authUser!.uid)});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+// Reports & Appeals
+app.post('/api/reports', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    if (!checkSocialRateLimit(`report:${req.authUser!.uid}`, 12)) {
+      res.status(429).json({error: 'Límite temporal de reportes alcanzado. Espera un minuto.'});
+      return;
+    }
+    const {targetType, targetId, reason, description, plagiarismReferenceUrl} = req.body ?? {};
+    const validType: ReportTargetType | null =
+      targetType === 'publication' ||
+      targetType === 'comment' ||
+      targetType === 'profile' ||
+      targetType === 'plagiarism'
+        ? targetType
+        : null;
+    if (!validType || typeof targetId !== 'string' || typeof reason !== 'string') {
+      res.status(400).json({error: 'Datos de denuncia inválidos.'});
+      return;
+    }
+    const report = createModerationReport({
+      reporterUserId: req.authUser!.uid,
+      targetType: validType,
+      targetId,
+      reason: reason as ReportReason,
+      description: typeof description === 'string' ? description : '',
+      plagiarismReferenceUrl:
+        typeof plagiarismReferenceUrl === 'string' ? plagiarismReferenceUrl : undefined,
+    });
+    res.status(201).json({report});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/appeals', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const {sanctionId, explanation} = req.body ?? {};
+    if (typeof sanctionId !== 'string' || typeof explanation !== 'string') {
+      res.status(400).json({error: 'Indica la sanción y los motivos de tu apelación.'});
+      return;
+    }
+    const appeal = submitAppeal(req.authUser!.uid, sanctionId, explanation);
+    res.status(201).json({appeal});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+// Notifications & Web Push
+app.get('/api/notifications/inbox', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    res.json(getUserSafetyInbox(req.authUser!.uid));
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/notifications/:id/read', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const notification = markNotificationAsRead(req.authUser!.uid, String(req.params.id));
+    res.json({notification});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/notifications/:id/retry', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const notification = await retryNotificationDelivery(req.authUser!.uid, String(req.params.id));
+    res.json({notification});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.get('/api/notifications/vapid-public-key', requireAuth, (_req, res) => {
+  const vapid = getVapidConfig();
+  res.json({publicKey: vapid.publicKey});
+});
+
+app.post('/api/notifications/push-subscribe', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const {endpoint, keys} = req.body ?? {};
+    if (
+      typeof endpoint !== 'string' ||
+      !endpoint.startsWith('https://') ||
+      !keys ||
+      typeof keys.p256dh !== 'string' ||
+      typeof keys.auth !== 'string'
+    ) {
+      res.status(400).json({error: 'Suscripción push inválida.'});
+      return;
+    }
+    res.json(registerPushSubscription(req.authUser!.uid, {endpoint, keys}));
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/notifications/push-unsubscribe', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const {endpoint} = req.body ?? {};
+    res.json(
+      removePushSubscription(
+        req.authUser!.uid,
+        typeof endpoint === 'string' ? endpoint : undefined
+      )
+    );
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+// Admin Bootstrap & Security / Moderation Panel
+app.get('/api/admin/status', requireAuth, (_req, res) => {
+  res.json(getAdminBootstrapStatus());
+});
+
+app.post('/api/admin/claim', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const {passcode} = req.body ?? {};
+    if (typeof passcode !== 'string') {
+      res.status(400).json({error: 'Ingresa la clave administrativa.'});
+      return;
+    }
+    const user = claimInitialAdminRole(req.authUser!.uid, passcode);
+    const token = signAuthToken({
+      uid: user.id,
+      email: user.email,
+      authorName: user.authorName,
+      role: user.role,
+    });
+    res.json({user, token});
+  } catch (err) {
+    sendError(res, err, 403);
+  }
+});
+
+app.get('/api/moderation/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    res.json(getModerationDashboardData(req.authUser!.uid));
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/moderation/action', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const {
+      reportId,
+      targetUserId,
+      action,
+      targetContentType,
+      targetContentId,
+      sanctionLevel,
+      ruleViolated,
+      reason,
+      correctionGuidance,
+      durationHours,
+      resolutionNote,
+    } = req.body ?? {};
+
+    if (typeof targetUserId !== 'string' || typeof action !== 'string') {
+      res.status(400).json({error: 'Parámetros de moderación inválidos.'});
+      return;
+    }
+
+    const validAction =
+      action === 'mark_reviewing' ||
+      action === 'dismiss' ||
+      action === 'temp_hide_content' ||
+      action === 'restore_content' ||
+      action === 'sanction'
+        ? action
+        : null;
+    if (!validAction) {
+      res.status(400).json({error: 'Acción de moderación no válida.'});
+      return;
+    }
+
+    const validLevel: SanctionLevel | undefined =
+      sanctionLevel === 1 || sanctionLevel === 2 || sanctionLevel === 3 || sanctionLevel === 4
+        ? sanctionLevel
+        : undefined;
+
+    const result = await processModerationAction({
+      moderatorUserId: req.authUser!.uid,
+      reportId: typeof reportId === 'string' ? reportId : undefined,
+      targetUserId,
+      action: validAction,
+      targetContentType:
+        targetContentType === 'publication' ||
+        targetContentType === 'comment' ||
+        targetContentType === 'profile'
+          ? targetContentType
+          : undefined,
+      targetContentId: typeof targetContentId === 'string' ? targetContentId : undefined,
+      sanctionLevel: validLevel,
+      ruleViolated: typeof ruleViolated === 'string' ? ruleViolated : undefined,
+      reason: typeof reason === 'string' ? reason : undefined,
+      correctionGuidance: typeof correctionGuidance === 'string' ? correctionGuidance : undefined,
+      durationHours: typeof durationHours === 'number' ? durationHours : undefined,
+      resolutionNote: typeof resolutionNote === 'string' ? resolutionNote : undefined,
+    });
+    res.json(result);
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/moderation/appeals/:appealId', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const {decision, resolutionNote} = req.body ?? {};
+    const validDecision: Extract<AppealStatus, 'aceptada' | 'rechazada' | 'en_revision'> | null =
+      decision === 'aceptada' || decision === 'rechazada' || decision === 'en_revision'
+        ? decision
+        : null;
+    if (!validDecision || typeof resolutionNote !== 'string') {
+      res.status(400).json({error: 'Indica la decisión y los fundamentos de la resolución.'});
+      return;
+    }
+    const appeal = await resolveAppealByModerator({
+      reviewerUserId: req.authUser!.uid,
+      appealId: String(req.params.appealId),
+      decision: validDecision,
+      resolutionNote,
+    });
+    res.json({appeal});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post(
+  '/api/moderation/privacy-requests/:requestId',
+  requireAuth,
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const {status, adminNote} = req.body ?? {};
+      if (
+        status !== 'pendiente' &&
+        status !== 'en_revision' &&
+        status !== 'completada' &&
+        status !== 'rechazada'
+      ) {
+        res.status(400).json({error: 'Estado inválido.'});
+        return;
+      }
+      const updated = await resolvePrivacyRequestByStaff({
+        staffUserId: req.authUser!.uid,
+        requestId: String(req.params.requestId),
+        status,
+        adminNote: typeof adminNote === 'string' ? adminNote : '',
+      });
+      res.json({request: updated});
+    } catch (err) {
+      sendError(res, err);
+    }
+  }
+);
+
+app.put('/api/admin/legal/:docId', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const docId = String(req.params.docId) as LegalDocumentId;
+    const {version, summary, sections, requiresReacceptance} = req.body ?? {};
+    if (typeof version !== 'string' || !version.trim() || typeof summary !== 'string' || !Array.isArray(sections)) {
+      res.status(400).json({error: 'Datos de actualización legal inválidos.'});
+      return;
+    }
+    const updated = await updateLegalDocumentByAdmin({
+      adminUserId: req.authUser!.uid,
+      docId,
+      version,
+      summary,
+      sections,
+      requiresReacceptance: Boolean(requiresReacceptance),
+    });
+    res.json({document: updated});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.put('/api/admin/users/:userId/role', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const {role} = req.body ?? {};
+    const validRole: UserRole | null =
+      role === 'user' || role === 'moderator' || role === 'admin' ? role : null;
+    if (!validRole) {
+      res.status(400).json({error: 'Rol inválido.'});
+      return;
+    }
+    const user = await changeUserRoleByAdmin({
+      adminUserId: req.authUser!.uid,
+      targetUserId: String(req.params.userId),
+      newRole: validRole,
+    });
+    res.json({user});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+// Strictly Admin-only restricted endpoints for reports history & sanction management
+app.get('/api/admin/reports-sanctions', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    res.json(getAdminRestrictedDashboardData(req.authUser!.uid));
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/admin/sanctions/:sanctionId/revoke', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const {resolutionNote} = req.body ?? {};
+    const result = await revokeSanctionByAdmin({
+      adminUserId: req.authUser!.uid,
+      sanctionId: String(req.params.sanctionId),
+      resolutionNote: typeof resolutionNote === 'string' ? resolutionNote : undefined,
+    });
+    res.json(result);
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.put('/api/admin/sanctions/:sanctionId', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const {level, durationHours, ruleViolated, reason, correctionGuidance} = req.body ?? {};
+    const validLevel: SanctionLevel | null =
+      level === 1 || level === 2 || level === 3 || level === 4 ? level : null;
+    if (!validLevel || typeof reason !== 'string' || !reason.trim()) {
+      res.status(400).json({error: 'Indica el nivel de sanción (1-4) y el motivo actualizado.'});
+      return;
+    }
+    const result = await updateSanctionByAdmin({
+      adminUserId: req.authUser!.uid,
+      sanctionId: String(req.params.sanctionId),
+      level: validLevel,
+      durationHours: typeof durationHours === 'number' ? durationHours : undefined,
+      ruleViolated: typeof ruleViolated === 'string' ? ruleViolated : '',
+      reason,
+      correctionGuidance: typeof correctionGuidance === 'string' ? correctionGuidance : '',
+    });
+    res.json(result);
+  } catch (err) {
+    sendError(res, err);
   }
 });
 
@@ -263,6 +1035,7 @@ app.put('/api/images/config', requireAuth, (req: AuthenticatedRequest, res) => {
 app.post('/api/images/generate', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const uid = req.authUser!.uid;
+    assertAccountCanMutate(uid);
     const {prompt, style, aspectRatio, providerId, userConfirmedCost} = req.body ?? {};
 
     if (userConfirmedCost !== true) {

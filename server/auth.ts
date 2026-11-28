@@ -1,10 +1,12 @@
 import crypto from 'crypto';
 import type {NextFunction, Request, Response} from 'express';
+import type {UserRole} from '../src/types/escritosia.ts';
 
 export interface AuthTokenPayload {
   uid: string;
   email: string;
   authorName: string;
+  role: UserRole;
   exp: number;
 }
 
@@ -40,11 +42,17 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   }
 }
 
-export function signAuthToken(user: {uid: string; email: string; authorName: string}): string {
+export function signAuthToken(user: {
+  uid: string;
+  email: string;
+  authorName: string;
+  role: UserRole;
+}): string {
   const payload: AuthTokenPayload = {
     uid: user.uid,
     email: user.email,
     authorName: user.authorName,
+    role: user.role,
     exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
   };
   const body = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
@@ -75,6 +83,7 @@ export function verifyAuthToken(token: string): AuthTokenPayload | null {
     const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf-8')) as AuthTokenPayload;
     if (!payload.uid || !payload.email || typeof payload.exp !== 'number') return null;
     if (Date.now() > payload.exp) return null;
+    if (!payload.role) payload.role = 'user';
     return payload;
   } catch {
     return null;

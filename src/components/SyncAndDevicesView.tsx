@@ -130,7 +130,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-8 py-8 space-y-8">
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E5E1D8] dark:border-zinc-800 pb-6">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#D6C8AF] dark:border-zinc-800 pb-6">
         <div>
           <h1 className="font-editorial text-3xl sm:text-4xl font-semibold text-[#18181B] dark:text-zinc-100">
             Sincronización, cuenta y dispositivos
@@ -144,7 +144,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
           <button
             type="button"
             onClick={onToggleDarkMode}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 bg-[#FAF4E8] dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800"
           >
             {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
             <span>{darkMode ? 'Modo claro' : 'Modo oscuro'}</span>
@@ -156,7 +156,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
             className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border transition whitespace-nowrap ${
               simulatedOffline
                 ? 'border-amber-400 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200'
-                : 'border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 hover:bg-[#F1EFEA] dark:hover:bg-zinc-800'
+                : 'border-[#C9B99C] dark:border-zinc-700 bg-[#FAF4E8] dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 hover:bg-[#E8DCC6] dark:hover:bg-zinc-800'
             }`}
           >
             {simulatedOffline ? <WifiOff className="w-3.5 h-3.5" /> : <Wifi className="w-3.5 h-3.5" />}
@@ -176,7 +176,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
       </div>
 
       {lastSyncNotice && (
-        <div className="rounded-lg border border-[#E5E1D8] dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-3 text-xs text-zinc-700 dark:text-zinc-300 flex items-center gap-2">
+        <div className="rounded-lg border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 px-4 py-3 text-xs text-zinc-700 dark:text-zinc-300 flex items-center gap-2">
           <Check className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
           <span>{lastSyncNotice}</span>
         </div>
@@ -194,7 +194,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
             {conflictedDocs.map((doc) => (
               <div
                 key={doc.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-white dark:bg-zinc-900 border border-rose-200 dark:border-rose-800 px-4 py-3"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#FAF4E8] dark:bg-zinc-900 border border-rose-200 dark:border-rose-800 px-4 py-3"
               >
                 <div>
                   <p className="text-sm font-medium text-[#18181B] dark:text-zinc-100">
@@ -218,7 +218,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 space-y-2">
+        <div className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 p-5 space-y-2">
           <p className="text-xs text-zinc-500 dark:text-zinc-400">Estado de red</p>
           <p className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100 flex items-center gap-2">
             {effectivelyOnline ? (
@@ -240,7 +240,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
           </p>
         </div>
 
-        <div className="rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 space-y-2">
+        <div className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 p-5 space-y-2">
           <p className="text-xs text-zinc-500 dark:text-zinc-400">Cola de cambios locales</p>
           <p className="font-metrics text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
             {pendingCount}
@@ -255,19 +255,19 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
           </p>
         </div>
 
-        <div className="rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 space-y-2">
+        <div className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 p-5 space-y-2">
           <p className="text-xs text-zinc-500 dark:text-zinc-400">Este dispositivo ({deviceId})</p>
           <div className="flex items-center gap-2">
             <input
               type="text"
               value={editingDevice}
               onChange={(e) => setEditingDevice(e.target.value)}
-              className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 text-[#18181B] dark:text-zinc-100 px-2.5 py-1.5 text-xs"
+              className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 text-[#18181B] dark:text-zinc-100 px-2.5 py-1.5 text-xs"
             />
             <button
               type="button"
               onClick={() => void onChangeDeviceName(editingDevice)}
-              className="px-3 py-1.5 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 shrink-0"
+              className="px-3 py-1.5 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800 shrink-0"
             >
               Guardar
             </button>
@@ -279,7 +279,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-4">
+        <section className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 p-6 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
               Disponibilidad sin conexión
@@ -292,7 +292,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
             ESCRITOSIA distingue con precisión qué obras fueron descargadas en este dispositivo y cuáles requieren conexión para consultarse.
           </p>
 
-          <ul className="divide-y divide-[#E5E1D8] dark:divide-zinc-800">
+          <ul className="divide-y divide-[#D6C8AF] dark:divide-zinc-800">
             {documents.map((doc) => (
               <li key={doc.id} className="py-3 flex items-center justify-between gap-3">
                 <div className="min-w-0">
@@ -312,7 +312,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
                 <button
                   type="button"
                   onClick={() => void onToggleDocOffline(doc.id)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
                 >
                   <HardDrive className="w-3.5 h-3.5" />
                   <span>{doc.downloadedOffline ? 'Quitar local' : 'Descargar offline'}</span>
@@ -322,7 +322,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
           </ul>
         </section>
 
-        <section className="rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-4">
+        <section className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 p-6 space-y-4">
           <div className="flex items-center gap-2">
             <Laptop className="w-5 h-5 text-[#1E40AF] dark:text-blue-400" />
             <h2 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
@@ -341,7 +341,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
               <select
                 value={simDocId}
                 onChange={(e) => setSimDocId(e.target.value)}
-                className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 text-[#18181B] dark:text-zinc-100 px-3 py-2 text-xs"
+                className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 text-[#18181B] dark:text-zinc-100 px-3 py-2 text-xs"
               >
                 {documents.map((d) => (
                   <option key={d.id} value={d.id}>
@@ -358,7 +358,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
                 type="text"
                 value={simDevice}
                 onChange={(e) => setSimDevice(e.target.value)}
-                className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 text-[#18181B] dark:text-zinc-100 px-3 py-2 text-xs"
+                className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 text-[#18181B] dark:text-zinc-100 px-3 py-2 text-xs"
               />
             </div>
             <div>
@@ -369,7 +369,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
                 rows={2}
                 value={simText}
                 onChange={(e) => setSimText(e.target.value)}
-                className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 text-[#18181B] dark:text-zinc-100 px-3 py-2 text-xs"
+                className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 text-[#18181B] dark:text-zinc-100 px-3 py-2 text-xs"
               />
             </div>
 
@@ -387,7 +387,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
                   `El servidor registró una nueva versión desde «${simDevice}». Edita el mismo escrito localmente y sincroniza para ver la comparación de conflicto.`
                 );
               }}
-              className="px-4 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 disabled:opacity-50"
+              className="px-4 py-2 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800 disabled:opacity-50"
             >
               Registrar cambio remoto en servidor
             </button>
@@ -396,7 +396,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-4">
+        <section className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 p-6 space-y-4">
           <div className="flex items-center gap-2">
             <Sliders className="w-5 h-5 text-[#1E40AF] dark:text-blue-400" />
             <h2 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
@@ -416,7 +416,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
                     className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition ${
                       imgConfig.activeProviderId === prov.id
                         ? 'border-[#1E40AF] bg-[#1E40AF]/5 dark:bg-blue-950/30'
-                        : 'border-[#E5E1D8] dark:border-zinc-800'
+                        : 'border-[#D6C8AF] dark:border-zinc-800'
                     }`}
                   >
                     <input
@@ -441,7 +441,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
                 ))}
               </div>
 
-              <div className="flex items-center justify-between gap-4 pt-2 border-t border-[#E5E1D8] dark:border-zinc-800">
+              <div className="flex items-center justify-between gap-4 pt-2 border-t border-[#D6C8AF] dark:border-zinc-800">
                 <div>
                   <label className="text-xs font-medium text-[#18181B] dark:text-zinc-100">
                     Límite diario de créditos ({imgConfig.usedToday} usados hoy)
@@ -458,7 +458,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
                       Number(e.target.value) || 15
                     )
                   }
-                  className="w-20 rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 text-[#18181B] dark:text-zinc-100 px-2.5 py-1.5 text-xs font-metrics text-right"
+                  className="w-20 rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 text-[#18181B] dark:text-zinc-100 px-2.5 py-1.5 text-xs font-metrics text-right"
                 />
               </div>
             </div>
@@ -469,7 +469,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
           )}
         </section>
 
-        <section className="rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-4">
+        <section className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 p-6 space-y-4">
           <div className="flex items-center gap-2">
             <Shield className="w-5 h-5 text-[#1E40AF] dark:text-blue-400" />
             <h2 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
@@ -484,7 +484,7 @@ export const SyncAndDevicesView: React.FC<SyncAndDevicesViewProps> = ({
             <button
               type="button"
               onClick={() => void onSignOut(false)}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span>Cerrar sesión</span>

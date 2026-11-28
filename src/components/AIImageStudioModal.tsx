@@ -249,8 +249,8 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-      <div className="w-full max-w-5xl rounded-xl bg-[#FAF9F6] dark:bg-zinc-900 border border-[#E5E1D8] dark:border-zinc-800 text-[#18181B] dark:text-zinc-100 p-6 shadow-2xl max-h-[92vh] flex flex-col">
-        <div className="flex items-start justify-between gap-4 border-b border-[#E5E1D8] dark:border-zinc-800 pb-4 shrink-0">
+      <div className="w-full max-w-5xl rounded-xl bg-[#F2E9D8] dark:bg-zinc-900 border border-[#D6C8AF] dark:border-zinc-800 text-[#18181B] dark:text-zinc-100 p-6 shadow-2xl max-h-[92vh] flex flex-col">
+        <div className="flex items-start justify-between gap-4 border-b border-[#D6C8AF] dark:border-zinc-800 pb-4 shrink-0">
           <div>
             <h2 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
               Generar imagen con IA
@@ -293,7 +293,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="Ej.: Una persona sentada frente a una ventana mientras llueve, con una iluminación tenue, una atmósfera nostálgica y un estilo de ilustración artística."
-                className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3.5 py-2.5 text-sm text-[#18181B] dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
+                className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#FAF4E8] dark:bg-zinc-950 px-3.5 py-2.5 text-sm text-[#18181B] dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
               />
             </div>
 
@@ -310,7 +310,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
                     className={`px-3 py-1.5 text-xs rounded-lg border transition whitespace-nowrap ${
                       style === item.id
                         ? 'border-[#1E40AF] bg-[#1E40AF] text-white font-medium'
-                        : 'border-[#E5E1D8] dark:border-zinc-700 bg-white dark:bg-zinc-950 text-zinc-700 dark:text-zinc-300 hover:bg-[#F1EFEA] dark:hover:bg-zinc-800'
+                        : 'border-[#D6C8AF] dark:border-zinc-700 bg-[#FAF4E8] dark:bg-zinc-950 text-zinc-700 dark:text-zinc-300 hover:bg-[#E8DCC6] dark:hover:bg-zinc-800'
                     }`}
                   >
                     {item.label}
@@ -332,7 +332,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
                     className={`px-2 py-2 rounded-lg border text-center transition ${
                       aspectRatio === ratio.id
                         ? 'border-[#1E40AF] bg-[#1E40AF]/10 dark:bg-blue-950/40 text-[#1E40AF] dark:text-blue-300 font-medium'
-                        : 'border-[#E5E1D8] dark:border-zinc-700 bg-white dark:bg-zinc-950 text-zinc-700 dark:text-zinc-300'
+                        : 'border-[#D6C8AF] dark:border-zinc-700 bg-[#FAF4E8] dark:bg-zinc-950 text-zinc-700 dark:text-zinc-300'
                     }`}
                   >
                     <span className="block text-xs font-metrics">{ratio.label}</span>
@@ -344,7 +344,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
               </div>
             </div>
 
-            <div className="rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-[#F1EFEA]/70 dark:bg-zinc-950 p-4 space-y-2.5">
+            <div className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#E8DCC6]/70 dark:bg-zinc-950 p-4 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-medium text-[#18181B] dark:text-zinc-100 flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4 text-[#1E40AF] dark:text-blue-400" />
@@ -410,7 +410,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
                   type="button"
                   disabled={generating || !isOnline}
                   onClick={() => void handleGenerate()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800 disabled:opacity-50"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Nueva variación</span>
@@ -419,7 +419,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
             </div>
           </div>
 
-          <div className="lg:col-span-5 flex flex-col justify-between rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-white dark:bg-zinc-950 p-4">
+          <div className="lg:col-span-5 flex flex-col justify-between rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-950 p-4">
             {previewImage ? (
               <div className="space-y-4">
                 <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
@@ -427,7 +427,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
                   <span className="font-metrics">{previewImage.aspectRatio}</span>
                 </div>
 
-                <div className="rounded-lg overflow-hidden border border-[#E5E1D8] dark:border-zinc-800 bg-[#F1EFEA] dark:bg-zinc-900 flex items-center justify-center max-h-72">
+                <div className="rounded-lg overflow-hidden border border-[#D6C8AF] dark:border-zinc-800 bg-[#E8DCC6] dark:bg-zinc-900 flex items-center justify-center max-h-72">
                   <img
                     src={previewImage.url}
                     alt={previewImage.title}
@@ -447,7 +447,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleSaveOnly()}
-                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800"
                   >
                     <Check className="w-3.5 h-3.5" />
                     <span>{savedFlag ? 'Guardada' : 'Guardar'}</span>
@@ -468,7 +468,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleDocCover()}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800"
                     >
                       <BookOpen className="w-3.5 h-3.5" />
                       <span>Usar como portada</span>
@@ -479,7 +479,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleDocBackground()}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800"
                     >
                       <Layers className="w-3.5 h-3.5" />
                       <span>Establecer fondo</span>
@@ -504,7 +504,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
                         const saved = await ensureSaved();
                         if (saved) onOpenQuoteCard(saved);
                       }}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800"
                     >
                       <Quote className="w-3.5 h-3.5" />
                       <span>Tarjeta de cita</span>
@@ -523,7 +523,7 @@ export const AIImageStudioModal: React.FC<AIImageStudioModalProps> = ({
               </div>
             ) : (
               <div className="flex-1 flex flex-col items-center justify-center text-center py-12 px-4">
-                <div className="w-12 h-12 rounded-full bg-[#F1EFEA] dark:bg-zinc-800 flex items-center justify-center text-zinc-500 dark:text-zinc-400">
+                <div className="w-12 h-12 rounded-full bg-[#E8DCC6] dark:bg-zinc-800 flex items-center justify-center text-zinc-500 dark:text-zinc-400">
                   <ImagePlus className="w-5 h-5" />
                 </div>
                 <p className="mt-3 font-editorial text-lg font-medium text-[#18181B] dark:text-zinc-200">

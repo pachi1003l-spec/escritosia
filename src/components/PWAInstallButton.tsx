@@ -35,7 +35,7 @@ export const PWAInstallButton: React.FC<{variant?: 'compact' | 'panel'}> = ({var
         onClick={() => setShowGuide(true)}
         className={
           variant === 'panel'
-            ? 'inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 transition whitespace-nowrap shrink-0'
+            ? 'inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800 transition whitespace-nowrap shrink-0'
             : 'inline-flex items-center gap-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-[#18181B] dark:hover:text-white transition whitespace-nowrap'
         }
       >
@@ -45,7 +45,7 @@ export const PWAInstallButton: React.FC<{variant?: 'compact' | 'panel'}> = ({var
 
       {showGuide && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-xl bg-[#FAF9F6] dark:bg-zinc-900 border border-[#E5E1D8] dark:border-zinc-800 p-6 shadow-xl">
+          <div className="w-full max-w-md rounded-xl bg-[#F2E9D8] dark:bg-zinc-900 border border-[#D6C8AF] dark:border-zinc-800 p-6 shadow-xl">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h3 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
@@ -66,7 +66,7 @@ export const PWAInstallButton: React.FC<{variant?: 'compact' | 'panel'}> = ({var
             </div>
 
             <div className="mt-4 space-y-3 text-sm text-zinc-700 dark:text-zinc-300">
-              <div className="p-3 rounded-lg bg-[#F1EFEA] dark:bg-zinc-800/70">
+              <div className="p-3 rounded-lg bg-[#E8DCC6] dark:bg-zinc-800/70">
                 <p className="font-medium text-[#18181B] dark:text-zinc-100 flex items-center gap-2">
                   <Share className="w-4 h-4 text-[#1E40AF] dark:text-blue-400" />
                   iPhone y iPad (Safari)
@@ -77,7 +77,7 @@ export const PWAInstallButton: React.FC<{variant?: 'compact' | 'panel'}> = ({var
                   2. Selecciona <strong>Añadir a la pantalla de inicio</strong>.
                 </p>
               </div>
-              <div className="p-3 rounded-lg bg-[#F1EFEA] dark:bg-zinc-800/70">
+              <div className="p-3 rounded-lg bg-[#E8DCC6] dark:bg-zinc-800/70">
                 <p className="font-medium text-[#18181B] dark:text-zinc-100">
                   Windows, macOS y Android (Chrome / Edge)
                 </p>

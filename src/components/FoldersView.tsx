@@ -53,7 +53,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-8 py-8 space-y-8">
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E5E1D8] dark:border-zinc-800 pb-6">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#D6C8AF] dark:border-zinc-800 pb-6">
         <div>
           <h1 className="font-editorial text-3xl sm:text-4xl font-semibold text-[#18181B] dark:text-zinc-100">
             Carpetas y colecciones
@@ -66,7 +66,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
         <button
           type="button"
           onClick={onToggleDarkMode}
-          className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 shrink-0"
+          className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 bg-[#FAF4E8] dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800 shrink-0"
         >
           {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
           <span>{darkMode ? 'Modo claro' : 'Modo oscuro'}</span>
@@ -75,7 +75,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
 
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        className="rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+        className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 p-5 grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
       >
         <div className="md:col-span-4">
           <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
@@ -86,7 +86,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             placeholder="Ej.: Novela de invierno"
-            className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500"
+            className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500"
           />
         </div>
         <div className="md:col-span-5">
@@ -98,7 +98,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
             value={newDesc}
             onChange={(e) => setNewDesc(e.target.value)}
             placeholder="Capítulos iniciales, bocetos y notas"
-            className="w-full rounded-lg border border-[#D8D3C8] dark:border-zinc-700 bg-[#FAF9F6] dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500"
+            className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500"
           />
         </div>
         <div className="md:col-span-3">
@@ -120,9 +120,9 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
           return (
             <div
               key={folder.id}
-              className="rounded-xl border border-[#E5E1D8] dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden flex flex-col"
+              className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 overflow-hidden flex flex-col"
             >
-              <div className="relative h-44 bg-[#F1EFEA] dark:bg-zinc-950 overflow-hidden">
+              <div className="relative h-44 bg-[#E8DCC6] dark:bg-zinc-950 overflow-hidden">
                 {cover ? (
                   <img
                     src={cover.url}
@@ -169,7 +169,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                   </div>
 
                   {folderDocs.length > 0 ? (
-                    <ul className="divide-y divide-[#E5E1D8] dark:divide-zinc-800 border-t border-b border-[#E5E1D8] dark:border-zinc-800">
+                    <ul className="divide-y divide-[#D6C8AF] dark:divide-zinc-800 border-t border-b border-[#D6C8AF] dark:border-zinc-800">
                       {folderDocs.slice(0, 4).map((doc) => (
                         <li key={doc.id}>
                           <button
@@ -207,7 +207,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                               await onAssignFolderCoverFromLibrary(folder.id, img.id);
                               setPickingCoverFolderId(null);
                             }}
-                            className="aspect-square rounded-md overflow-hidden border border-[#D8D3C8] dark:border-zinc-700 hover:border-[#1E40AF]"
+                            className="aspect-square rounded-md overflow-hidden border border-[#C9B99C] dark:border-zinc-700 hover:border-[#1E40AF]"
                           >
                             <img
                               src={img.url}
@@ -237,14 +237,14 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                       onClick={() =>
                         setPickingCoverFolderId((curr) => (curr === folder.id ? null : folder.id))
                       }
-                      className="px-3 py-1.5 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 whitespace-nowrap"
+                      className="px-3 py-1.5 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800 whitespace-nowrap"
                     >
                       Elegir portada
                     </button>
                     <button
                       type="button"
                       onClick={() => void onToggleFolderOffline(folder.id)}
-                      className="px-3 py-1.5 text-xs font-medium border border-[#D8D3C8] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#F1EFEA] dark:hover:bg-zinc-800 whitespace-nowrap"
+                      className="px-3 py-1.5 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800 whitespace-nowrap"
                     >
                       {folder.downloadedOffline ? 'Quitar de offline' : 'Descargar offline'}
                     </button>

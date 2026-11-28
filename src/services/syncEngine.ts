@@ -37,11 +37,19 @@ export async function fetchInitialState(params: {
   }
 
   try {
-    const res = await fetch('/api/sync/state', {
-      headers: {
-        Authorization: `Bearer ${params.token}`,
-      },
-    });
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    let res: Response;
+    try {
+      res = await fetch('/api/sync/state', {
+        headers: {
+          Authorization: `Bearer ${params.token}`,
+        },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
     if (!res.ok) throw new Error('Error de servidor');
     const server = (await res.json()) as {
       account: AccountProfile;
