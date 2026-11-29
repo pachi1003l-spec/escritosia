@@ -31,6 +31,14 @@ import type {
 import {AdminModerationPanel} from './AdminModerationPanel';
 import {LegalCenterView} from './LegalCenterView';
 import {SyncAndDevicesView} from './SyncAndDevicesView';
+import {
+  isFounderEmail,
+  isGoogleClientConfigured,
+  linkGoogleToCurrentAccount,
+  obtainGoogleCredentialFromGIS,
+  setAccountPassword,
+  unlinkGoogleFromCurrentAccount,
+} from '../services/authService';
 import {safeFetchJson} from '../utils/apiClient';
 
 export type SafetySubTab = 'sync' | 'privacy' | 'notifications' | 'legal' | 'admin';
@@ -102,6 +110,16 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  // Google account linking state
+  const [googleActionLoading, setGoogleActionLoading] = useState(false);
+  const [googleLinkMsg, setGoogleLinkMsg] = useState<string | null>(null);
+  const [googleLinkError, setGoogleLinkError] = useState<string | null>(null);
+  const [showLinkGoogleModal, setShowLinkGoogleModal] = useState(false);
+  const [linkGoogleEmailInput, setLinkGoogleEmailInput] = useState('');
+  const [showSetPasswordForm, setShowSetPasswordForm] = useState(false);
+  const [newAccountPassword, setNewAccountPassword] = useState('');
+  const [confirmAccountPassword, setConfirmAccountPassword] = useState('');
+
   // Notifications, Sanctions, Appeals & Web Push state
   const [inbox, setInbox] = useState<{
     notifications: UserNotification[];
@@ -114,10 +132,15 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
   const [appealFeedback, setAppealFeedback] = useState<string | null>(null);
   const [pushStatusMsg, setPushStatusMsg] = useState<string | null>(null);
   const [pushEnabledInBrowser, setPushEnabledInBrowser] = useState(false);
-  const [adminClaimed, setAdminClaimed] = useState<boolean | null>(null);
 
   const effectivelyOnline = syncProps.browserOnline && !syncProps.simulatedOffline;
-  const canAccessAdminTab = currentUser.role === 'admin' || adminClaimed === false;
+  const isFounderAccount = Boolean(
+    currentUser.isFounder ||
+      isFounderEmail(currentUser.email) ||
+      isFounderEmail(currentUser.googleEmail)
+  );
+  const isAdminOrFounder = currentUser.role === 'admin' || isFounderAccount;
+  const canAccessAdminTab = true;
 
   const loadPrivacyExtras = useCallback(async () => {
     if (!effectivelyOnline) return;
@@ -156,24 +179,6 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
     if (subTab === 'privacy') void loadPrivacyExtras();
     if (subTab === 'notifications') void loadInbox();
   }, [subTab, loadPrivacyExtras, loadInbox]);
-
-  useEffect(() => {
-    if (!effectivelyOnline || currentUser.role === 'admin') {
-      if (currentUser.role === 'admin') setAdminClaimed(true);
-      return;
-    }
-    let mounted = true;
-    void safeFetchJson<{adminClaimed?: boolean}>('/api/admin/status', {
-      headers: {Authorization: `Bearer ${authToken}`},
-    }).then((result) => {
-      if (mounted && result.ok && result.data && typeof result.data.adminClaimed === 'boolean') {
-        setAdminClaimed(result.data.adminClaimed);
-      }
-    });
-    return () => {
-      mounted = false;
-    };
-  }, [authToken, currentUser.role, effectivelyOnline]);
 
   useEffect(() => {
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window) {
@@ -294,6 +299,124 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
       }
     }
     await syncProps.onSignOut(true);
+  };
+
+  const handleLinkGoogleClick = async () => {
+    setGoogleLinkMsg(null);
+    setGoogleLinkError(null);
+
+    if (!isGoogleClientConfigured()) {
+      setLinkGoogleEmailInput('');
+      setShowLinkGoogleModal(true);
+      return;
+    }
+
+    setGoogleActionLoading(true);
+    try {
+      const credential = await obtainGoogleCredentialFromGIS();
+      const updatedUser = await linkGoogleToCurrentAccount({
+        currentUser,
+        authToken,
+        credential,
+      });
+      onUserUpdated(updatedUser);
+      setGoogleLinkMsg(
+        `Cuenta vinculada correctamente con Google (${updatedUser.googleEmail ?? credential.email}).`
+      );
+    } catch (err) {
+      setGoogleLinkError(
+        err instanceof Error ? err.message : 'No se pudo vincular tu cuenta de Google.'
+      );
+    } finally {
+      setGoogleActionLoading(false);
+    }
+  };
+
+  const handleConfirmPreviewGoogleLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGoogleLinkError(null);
+    setGoogleLinkMsg(null);
+    const cleaned = linkGoogleEmailInput.trim().toLowerCase();
+    if (!cleaned || !cleaned.includes('@')) {
+      setGoogleLinkError('Ingresa un correo electrónico válido de Google.');
+      return;
+    }
+    setGoogleActionLoading(true);
+    try {
+      const updatedUser = await linkGoogleToCurrentAccount({
+        currentUser,
+        authToken,
+        credential: {
+          email: cleaned,
+          authorName: currentUser.authorName,
+          googleId: `google-local-${cleaned}`,
+        },
+      });
+      onUserUpdated(updatedUser);
+      setShowLinkGoogleModal(false);
+      setGoogleLinkMsg(`Cuenta vinculada correctamente con Google (${cleaned}).`);
+    } catch (err) {
+      setGoogleLinkError(
+        err instanceof Error ? err.message : 'No se pudo vincular tu cuenta de Google.'
+      );
+    } finally {
+      setGoogleActionLoading(false);
+    }
+  };
+
+  const handleUnlinkGoogle = async () => {
+    setGoogleLinkMsg(null);
+    setGoogleLinkError(null);
+    setGoogleActionLoading(true);
+    try {
+      const updatedUser = await unlinkGoogleFromCurrentAccount({
+        currentUser,
+        authToken,
+      });
+      onUserUpdated(updatedUser);
+      setGoogleLinkMsg('Se desvinculó tu cuenta de Google.');
+    } catch (err) {
+      setGoogleLinkError(
+        err instanceof Error ? err.message : 'No se pudo desvincular tu cuenta de Google.'
+      );
+    } finally {
+      setGoogleActionLoading(false);
+    }
+  };
+
+  const handleSetPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGoogleLinkError(null);
+    setGoogleLinkMsg(null);
+    if (newAccountPassword.length < 8) {
+      setGoogleLinkError('La contraseña debe tener al menos 8 caracteres.');
+      return;
+    }
+    if (newAccountPassword !== confirmAccountPassword) {
+      setGoogleLinkError('Las contraseñas no coinciden.');
+      return;
+    }
+    setGoogleActionLoading(true);
+    try {
+      const updatedUser = await setAccountPassword({
+        currentUser,
+        authToken,
+        newPassword: newAccountPassword,
+      });
+      onUserUpdated(updatedUser);
+      setNewAccountPassword('');
+      setConfirmAccountPassword('');
+      setShowSetPasswordForm(false);
+      setGoogleLinkMsg(
+        'Contraseña configurada correctamente. Ahora puedes iniciar sesión con correo o desvincular Google cuando quieras.'
+      );
+    } catch (err) {
+      setGoogleLinkError(
+        err instanceof Error ? err.message : 'No se pudo guardar la contraseña.'
+      );
+    } finally {
+      setGoogleActionLoading(false);
+    }
   };
 
   const handleSaveNotifPrefs = async (next: NotificationPreferences) => {
@@ -434,8 +557,9 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
                 ? [
                     {
                       id: 'admin' as const,
-                      label:
-                        currentUser.role === 'admin'
+                      label: isFounderAccount
+                        ? 'Fundador / Administrador'
+                        : isAdminOrFounder
                           ? 'Administración (Denuncias y Sanciones)'
                           : 'Activar Administrador',
                       icon: Shield,
@@ -473,6 +597,191 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
               Configura quién puede ver tu perfil, comentar en tus obras o invitarte a colaborar, gestiona usuarios bloqueados/silenciados y ejerce tus derechos ARCO (Ley 25.326).
             </p>
           </div>
+
+          <section className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 p-6 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <h2 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
+                  Cuenta vinculada y métodos de acceso
+                </h2>
+                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+                  Correo principal: <span className="font-medium text-[#18181B] dark:text-zinc-200">{currentUser.email}</span>
+                  {isFounderAccount && (
+                    <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded bg-[#1E40AF]/10 dark:bg-blue-950/60 text-[#1E40AF] dark:text-blue-300 border border-[#1E40AF]/25 dark:border-blue-800 text-[11px] font-medium">
+                      Fundador / Administrador
+                    </span>
+                  )}
+                </p>
+              </div>
+              <span
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium ${
+                  currentUser.googleLinked
+                    ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                    : 'bg-[#F2E9D8] dark:bg-zinc-950 text-zinc-600 dark:text-zinc-400 border border-[#D6C8AF] dark:border-zinc-800'
+                }`}
+              >
+                {currentUser.googleLinked
+                  ? `Conectado con Google: ${currentUser.googleEmail || currentUser.email}`
+                  : 'Google no vinculado'}
+              </span>
+            </div>
+
+            <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+              Al vincular tu cuenta de Google mantienes intactos tu perfil, tus borradores privados, tus publicaciones y tus permisos actuales.
+            </p>
+
+            {googleLinkMsg && (
+              <div className="rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 px-3.5 py-2 text-xs text-emerald-900 dark:text-emerald-200">
+                {googleLinkMsg}
+              </div>
+            )}
+
+            {googleLinkError && (
+              <div className="rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2 text-xs text-rose-800 dark:text-rose-200">
+                {googleLinkError}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3">
+              {currentUser.googleLinked ? (
+                <button
+                  type="button"
+                  disabled={googleActionLoading}
+                  onClick={() => void handleUnlinkGoogle()}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 bg-[#F2E9D8] dark:bg-zinc-950 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800 disabled:opacity-50"
+                >
+                  <span>
+                    {googleActionLoading ? 'Procesando...' : 'Desvincular cuenta de Google'}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={googleActionLoading}
+                  onClick={() => void handleLinkGoogleClick()}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#18181B] dark:bg-[#F4F3EE] dark:text-[#18181B] rounded-lg hover:opacity-90 disabled:opacity-50"
+                >
+                  <span>
+                    {googleActionLoading ? 'Conectando...' : 'Vincular con cuenta de Google'}
+                  </span>
+                </button>
+              )}
+
+              {currentUser.hasPassword === false && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSetPasswordForm((v) => !v);
+                    setGoogleLinkError(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#1E40AF] dark:text-blue-400 border border-[#C9B99C] dark:border-zinc-700 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>{showSetPasswordForm ? 'Ocultar formulario' : 'Definir contraseña de acceso'}</span>
+                </button>
+              )}
+            </div>
+
+            {currentUser.hasPassword === false && !showSetPasswordForm && (
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                Esta cuenta ingresó con Google y aún no tiene contraseña propia. Para poder desvincular Google sin perder el acceso, define primero una contraseña.
+              </p>
+            )}
+
+            {showSetPasswordForm && (
+              <form
+                onSubmit={(e) => void handleSetPasswordSubmit(e)}
+                className="pt-3 border-t border-[#D6C8AF] dark:border-zinc-800 grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end"
+              >
+                <div>
+                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                    Nueva contraseña (8+ caracteres)
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={newAccountPassword}
+                    onChange={(e) => setNewAccountPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-xs text-[#18181B] dark:text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                    Confirmar contraseña
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={confirmAccountPassword}
+                    onChange={(e) => setConfirmAccountPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-xs text-[#18181B] dark:text-zinc-100"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={googleActionLoading}
+                  className="px-4 py-2 text-xs font-medium text-white bg-[#1E40AF] rounded-lg hover:opacity-90 disabled:opacity-50"
+                >
+                  Guardar contraseña
+                </button>
+              </form>
+            )}
+
+            {showLinkGoogleModal && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+                <div className="w-full max-w-md rounded-2xl bg-[#FAF4E8] dark:bg-zinc-900 border border-[#D6C8AF] dark:border-zinc-800 p-6 shadow-2xl text-[#18181B] dark:text-zinc-100 space-y-4">
+                  <div className="flex items-center justify-between border-b border-[#D6C8AF] dark:border-zinc-800 pb-3">
+                    <h3 className="font-editorial text-xl font-semibold">
+                      Vincular con cuenta de Google
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setShowLinkGoogleModal(false)}
+                      className="text-zinc-500 hover:text-[#18181B] dark:hover:text-zinc-200"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                    Ingresa el correo de la cuenta de Google que deseas vincular con tu perfil actual ({currentUser.email}).
+                  </p>
+                  <form onSubmit={(e) => void handleConfirmPreviewGoogleLink(e)} className="space-y-3">
+                    <input
+                      type="email"
+                      required
+                      value={linkGoogleEmailInput}
+                      onChange={(e) => setLinkGoogleEmailInput(e.target.value)}
+                      placeholder="tu.nombre@gmail.com"
+                      className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100"
+                    />
+                    {googleLinkError && (
+                      <p className="text-xs text-rose-700 dark:text-rose-400">{googleLinkError}</p>
+                    )}
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowLinkGoogleModal(false)}
+                        className="flex-1 py-2 px-3 rounded-lg border border-[#C9B99C] dark:border-zinc-700 text-xs font-medium"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={googleActionLoading}
+                        className="flex-1 py-2 px-3 rounded-lg bg-[#18181B] dark:bg-[#F4F3EE] dark:text-[#18181B] text-white text-xs font-medium disabled:opacity-50"
+                      >
+                        {googleActionLoading ? 'Vinculando...' : 'Vincular cuenta'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
+          </section>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <section className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 p-6 space-y-4">

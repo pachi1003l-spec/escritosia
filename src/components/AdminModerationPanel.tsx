@@ -1,10 +1,14 @@
 import {
+  Ban,
+  Check,
   CheckCircle2,
   ClipboardList,
+  Copy,
   Edit3,
   EyeOff,
   FileEdit,
   Gavel,
+  KeyRound,
   Lock,
   Plus,
   RefreshCw,
@@ -16,8 +20,17 @@ import {
   UserCog,
 } from 'lucide-react';
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import {
+  changeUserRoleWithOptionalCode,
+  claimAdminWithServerCode,
+  generateFounderAdminCode,
+  isFounderEmail,
+  listFounderAdminCodes,
+  revokeFounderAdminCode,
+} from '../services/authService';
 import type {
   AdminAuditEntry,
+  AdminServerCodeRecord,
   AuthUser,
   LegalDocumentRecord,
   ModerationAppeal,
@@ -54,6 +67,7 @@ interface DashboardPayload {
     authorName: string;
     email: string;
     role: UserRole;
+    isFounder?: boolean;
     isMinor: boolean;
     accountStatus: string;
     createdAt: string;
@@ -66,19 +80,42 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
   currentUser,
   onUserUpdated,
 }) => {
-  const [bootstrapStatus, setBootstrapStatus] = useState<{
-    adminClaimed: boolean;
-    requiresEnvPasscode: boolean;
-  } | null>(null);
+  const isFounder = Boolean(
+    currentUser.isFounder ||
+      isFounderEmail(currentUser.email) ||
+      isFounderEmail(currentUser.googleEmail)
+  );
+  const isAdmin = currentUser.role === 'admin' || isFounder;
+
   const [claimPasscode, setClaimPasscode] = useState('');
   const [claimMsg, setClaimMsg] = useState<string | null>(null);
+  const [claimingAdmin, setClaimingAdmin] = useState(false);
 
   const [tab, setTab] = useState<
-    'reports' | 'sanctions' | 'appeals' | 'privacy' | 'legal' | 'roles' | 'audit'
-  >('reports');
+    'reports' | 'sanctions' | 'appeals' | 'privacy' | 'legal' | 'roles' | 'codes' | 'audit'
+  >(isFounder ? 'codes' : 'reports');
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+
+  // Founder Server Admin Codes state
+  const [adminCodes, setAdminCodes] = useState<AdminServerCodeRecord[]>([]);
+  const [loadingCodes, setLoadingCodes] = useState(false);
+  const [codeLabel, setCodeLabel] = useState('');
+  const [codeSingleUse, setCodeSingleUse] = useState(true);
+  const [codeExpiresHours, setCodeExpiresHours] = useState<string>('168');
+  const [generatingCode, setGeneratingCode] = useState(false);
+  const [newlyGeneratedCode, setNewlyGeneratedCode] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [codesError, setCodesError] = useState<string | null>(null);
+
+  // Non-founder admin promotion code modal
+  const [promoteAdminTarget, setPromoteAdminTarget] = useState<{
+    userId: string;
+    authorName: string;
+  } | null>(null);
+  const [promoteAdminCode, setPromoteAdminCode] = useState('');
+  const [promoteAdminError, setPromoteAdminError] = useState<string | null>(null);
 
   // Report history filters
   const [reportSearch, setReportSearch] = useState('');
@@ -105,20 +142,6 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
   const [legalSummary, setLegalSummary] = useState('');
   const [legalReaccept, setLegalReaccept] = useState(true);
 
-  const isAdmin = currentUser.role === 'admin';
-
-  const loadBootstrap = useCallback(async () => {
-    const result = await safeFetchJson<{adminClaimed: boolean; requiresEnvPasscode: boolean}>(
-      '/api/admin/status',
-      {
-        headers: {Authorization: `Bearer ${authToken}`},
-      }
-    );
-    if (result.ok && result.data) {
-      setBootstrapStatus(result.data);
-    }
-  }, [authToken]);
-
   const loadDashboard = useCallback(async () => {
     if (!isAdmin) return;
     setLoading(true);
@@ -134,10 +157,26 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
     }
   }, [authToken, isAdmin]);
 
+  const loadAdminCodes = useCallback(async () => {
+    if (!isFounder || !isAdmin) return;
+    setLoadingCodes(true);
+    setCodesError(null);
+    try {
+      const list = await listFounderAdminCodes({currentUser, authToken});
+      setAdminCodes(list);
+    } catch (err) {
+      setCodesError(
+        err instanceof Error ? err.message : 'No se pudieron cargar los códigos de administrador.'
+      );
+    } finally {
+      setLoadingCodes(false);
+    }
+  }, [authToken, currentUser, isAdmin, isFounder]);
+
   useEffect(() => {
-    void loadBootstrap();
     if (isAdmin) void loadDashboard();
-  }, [isAdmin, loadBootstrap, loadDashboard]);
+    if (isFounder && isAdmin) void loadAdminCodes();
+  }, [isAdmin, isFounder, loadAdminCodes, loadDashboard]);
 
   const filteredReports = useMemo(() => {
     if (!dashboard) return [];
@@ -188,24 +227,70 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
   const handleClaimAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     setClaimMsg(null);
-    const result = await safeFetchJson<{error?: string; user?: AuthUser; token?: string}>(
-      '/api/admin/claim',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({passcode: claimPasscode}),
-      }
-    );
-    if (!result.ok || !result.data?.user) {
-      setClaimMsg(result.error || 'No se pudo activar la administración.');
-      return;
+    setClaimingAdmin(true);
+    try {
+      const result = await claimAdminWithServerCode({
+        currentUser,
+        authToken,
+        passcode: claimPasscode,
+      });
+      onUserUpdated(result.user, result.token);
+      setClaimPasscode('');
+    } catch (err) {
+      setClaimMsg(
+        err instanceof Error ? err.message : 'No se pudo validar el código de administrador.'
+      );
+    } finally {
+      setClaimingAdmin(false);
     }
-    onUserUpdated(result.data.user, result.data.token);
-    setClaimPasscode('');
-    void loadBootstrap();
+  };
+
+  const handleGenerateAdminCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCodesError(null);
+    setGeneratingCode(true);
+    setCopiedCode(false);
+    try {
+      const parsedHours = codeExpiresHours === 'none' ? null : Number(codeExpiresHours);
+      const {record, plainCode} = await generateFounderAdminCode({
+        currentUser,
+        authToken,
+        label: codeLabel,
+        singleUse: codeSingleUse,
+        expiresInHours: parsedHours,
+      });
+      setNewlyGeneratedCode(plainCode);
+      setAdminCodes((prev) => [record, ...prev]);
+      setCodeLabel('');
+      setActionFeedback('Código único de administrador generado. Cópialo ahora para compartirlo.');
+    } catch (err) {
+      setCodesError(
+        err instanceof Error ? err.message : 'No se pudo generar el código de administrador.'
+      );
+    } finally {
+      setGeneratingCode(false);
+    }
+  };
+
+  const handleRevokeCode = async (codeId: string) => {
+    setCodesError(null);
+    try {
+      const updated = await revokeFounderAdminCode({currentUser, authToken, codeId});
+      setAdminCodes((prev) => prev.map((c) => (c.id === codeId ? updated : c)));
+      setActionFeedback(`Código ${updated.codePreview} revocado correctamente.`);
+    } catch (err) {
+      setCodesError(err instanceof Error ? err.message : 'No se pudo revocar el código.');
+    }
+  };
+
+  const handleCopyPlainCode = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 2500);
+    } catch {
+      setCodesError('No se pudo copiar automáticamente; selecciona el código manualmente.');
+    }
   };
 
   const runModerationAction = async (payload: Record<string, unknown>) => {
@@ -303,55 +388,45 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
         <div className="flex items-center gap-2.5">
           <Shield className="w-5 h-5 text-[#1E40AF] dark:text-blue-400" />
           <h2 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
-            Panel administrativo de seguridad
+            Activación de rol Administrador
           </h2>
         </div>
 
-        {bootstrapStatus && !bootstrapStatus.adminClaimed ? (
-          <form onSubmit={(e) => void handleClaimAdmin(e)} className="space-y-4">
-            <div className="rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/30 p-4 text-xs text-blue-900 dark:text-blue-200 space-y-1">
-              <p className="font-semibold">Configuración inicial de Administrador</p>
-              <p>
-                {bootstrapStatus.requiresEnvPasscode
-                  ? 'Ingresa la clave administrativa configurada en el servidor (ADMIN_PASSCODE) para activar el panel de seguridad.'
-                  : 'Todavía no hay un Administrador asignado en esta instancia. Define una clave de al menos 8 caracteres para reclamar la administración inicial y bloquear este registro único.'}
-              </p>
-            </div>
+        <form onSubmit={(e) => void handleClaimAdmin(e)} className="space-y-4">
+          <div className="rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/30 p-4 text-xs text-blue-900 dark:text-blue-200 space-y-1">
+            <p className="font-semibold">Código de servidor gestionado por el Fundador</p>
+            <p>
+              Para elevar los permisos de tu cuenta a Administrador, ingresa un código único emitido desde el panel de la cuenta Fundador / Administrador.
+            </p>
+          </div>
 
-            <div>
-              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                {bootstrapStatus.requiresEnvPasscode
-                  ? 'Código de administrador del servidor'
-                  : 'Nueva clave de Administrador (mín. 8 caracteres)'}
-              </label>
-              <input
-                type="password"
-                required
-                minLength={bootstrapStatus.requiresEnvPasscode ? 1 : 8}
-                value={claimPasscode}
-                onChange={(e) => setClaimPasscode(e.target.value)}
-                placeholder="••••••••"
-                className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100"
-              />
-            </div>
+          <div>
+            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+              Código de administrador de servidor
+            </label>
+            <input
+              type="text"
+              required
+              value={claimPasscode}
+              onChange={(e) => setClaimPasscode(e.target.value)}
+              placeholder="ESC-ADM-XXXX-XXXX-XXXX"
+              className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-sm font-metrics uppercase text-[#18181B] dark:text-zinc-100"
+            />
+          </div>
 
-            {claimMsg && (
-              <p className="text-xs text-rose-700 dark:text-rose-400">{claimMsg}</p>
-            )}
+          {claimMsg && (
+            <p className="text-xs text-rose-700 dark:text-rose-400">{claimMsg}</p>
+          )}
 
-            <button
-              type="submit"
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#18181B] dark:bg-zinc-100 dark:text-zinc-900 rounded-lg"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>Activar panel de Administrador</span>
-            </button>
-          </form>
-        ) : (
-          <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
-            Vista restringida exclusivamente para cuentas con rol <strong>Administrador</strong>. Tu rol actual (<strong>{currentUser.role}</strong>) no está autorizado para consultar el historial global de denuncias ni gestionar sanciones de otros usuarios.
-          </p>
-        )}
+          <button
+            type="submit"
+            disabled={claimingAdmin}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#18181B] dark:bg-zinc-100 dark:text-zinc-900 rounded-lg disabled:opacity-50"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>{claimingAdmin ? 'Validando código...' : 'Validar código y activar Administrador'}</span>
+          </button>
+        </form>
       </div>
     );
   }
@@ -360,20 +435,33 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
-            Administración: Historial de denuncias y sanciones
-          </h2>
-          <p className="text-xs text-zinc-600 dark:text-zinc-400">
-            Acceso exclusivo de Administrador. Todas las decisiones quedan registradas en auditoría y notifican formalmente al usuario afectado.
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="font-editorial text-2xl font-semibold text-[#18181B] dark:text-zinc-100">
+              Administración: Historial de denuncias y sanciones
+            </h2>
+            {isFounder && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-medium bg-[#1E40AF] text-white">
+                <Shield className="w-3 h-3" />
+                <span>Fundador / Administrador</span>
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5">
+            {isFounder
+              ? 'Acceso exclusivo del Fundador / Administrador. Puedes gestionar moderación global y emitir o revocar códigos de administrador de servidor.'
+              : 'Acceso exclusivo de Administrador. Todas las decisiones quedan registradas en auditoría y notifican formalmente al usuario afectado.'}
           </p>
         </div>
 
         <button
           type="button"
-          onClick={() => void loadDashboard()}
+          onClick={() => {
+            void loadDashboard();
+            if (isFounder) void loadAdminCodes();
+          }}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`w-3.5 h-3.5 ${loading || loadingCodes ? 'animate-spin' : ''}`} />
           <span>Actualizar</span>
         </button>
       </div>
@@ -411,13 +499,16 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
       <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#E8DCC6] dark:bg-zinc-800">
         {(
           [
-            {id: 'reports', label: 'Historial de denuncias', icon: ShieldAlert},
-            {id: 'sanctions', label: 'Gestión de sanciones', icon: Gavel},
-            {id: 'appeals', label: 'Apelaciones', icon: RotateCcw},
-            {id: 'privacy', label: 'Privacidad ARCO', icon: Lock},
-            {id: 'legal', label: 'Políticas legales', icon: Scale},
-            {id: 'roles', label: 'Roles y usuarios', icon: UserCog},
-            {id: 'audit', label: 'Auditoría', icon: ClipboardList},
+            ...(isFounder
+              ? [{id: 'codes' as const, label: 'Códigos de Administrador', icon: KeyRound}]
+              : []),
+            {id: 'reports' as const, label: 'Historial de denuncias', icon: ShieldAlert},
+            {id: 'sanctions' as const, label: 'Gestión de sanciones', icon: Gavel},
+            {id: 'appeals' as const, label: 'Apelaciones', icon: RotateCcw},
+            {id: 'privacy' as const, label: 'Privacidad ARCO', icon: Lock},
+            {id: 'legal' as const, label: 'Políticas legales', icon: Scale},
+            {id: 'roles' as const, label: 'Roles y usuarios', icon: UserCog},
+            {id: 'audit' as const, label: 'Auditoría', icon: ClipboardList},
           ] as const
         ).map((item) => (
           <button
@@ -1197,47 +1288,306 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
         </div>
       )}
 
-      {dashboard && tab === 'roles' && currentUser.role === 'admin' && (
-        <div className="space-y-3">
-          {dashboard.users.map((u) => (
-            <div
-              key={u.id}
-              className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 p-4 flex flex-wrap items-center justify-between gap-3 text-xs"
-            >
-              <div>
-                <p className="font-semibold text-[#18181B] dark:text-zinc-100">
-                  {u.authorName} · {u.email}
-                </p>
-                <p className="text-zinc-500 dark:text-zinc-400">
-                  Estado: {u.accountStatus} {u.isMinor ? '· Cuenta menor protegida' : ''}
-                </p>
+      {tab === 'codes' && isFounder && (
+        <div className="space-y-6">
+          <div className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 p-6 space-y-5">
+            <div className="border-b border-[#D6C8AF] dark:border-zinc-800 pb-3">
+              <h3 className="font-editorial text-xl font-semibold text-[#18181B] dark:text-zinc-100">
+                Gestión de Códigos de Administrador
+              </h3>
+              <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-1">
+                Genera códigos únicos en el servidor para habilitar nuevos administradores o elevar permisos de forma controlada. Los códigos se almacenan cifrados mediante hash y pueden revocarse en cualquier momento.
+              </p>
+            </div>
+
+            <form onSubmit={(e) => void handleGenerateAdminCode(e)} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+              <div className="md:col-span-2">
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                  Descripción o destinatario (opcional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={codeLabel}
+                  onChange={(e) => setCodeLabel(e.target.value)}
+                  placeholder="Ej.: Moderador sénior / Revisor de comunidad"
+                  className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-xs text-[#18181B] dark:text-zinc-100"
+                />
               </div>
 
-              <select
-                value={u.role}
-                disabled={u.id === currentUser.id}
-                onChange={async (e) => {
-                  const res = await fetch(`/api/admin/users/${u.id}/role`, {
-                    method: 'PUT',
-                    headers: {
-                      'Content-Type': 'application/json',
-                      Authorization: `Bearer ${authToken}`,
-                    },
-                    body: JSON.stringify({role: e.target.value}),
-                  });
-                  if (res.ok) {
-                    setActionFeedback(`Permisos de ${u.authorName} actualizados.`);
-                    await loadDashboard();
-                  }
-                }}
-                className="rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-1.5 text-xs text-[#18181B] dark:text-zinc-100"
-              >
-                <option value="user">Usuario estándar</option>
-                <option value="moderator">Moderador</option>
-                <option value="admin">Administrador</option>
-              </select>
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                  Modalidad de uso
+                </label>
+                <select
+                  value={codeSingleUse ? 'single' : 'multi'}
+                  onChange={(e) => setCodeSingleUse(e.target.value === 'single')}
+                  className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-xs text-[#18181B] dark:text-zinc-100"
+                >
+                  <option value="single">Un solo uso</option>
+                  <option value="multi">Reutilizable mientras esté activo</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                  Expiración
+                </label>
+                <select
+                  value={codeExpiresHours}
+                  onChange={(e) => setCodeExpiresHours(e.target.value)}
+                  className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-xs text-[#18181B] dark:text-zinc-100"
+                >
+                  <option value="24">24 horas</option>
+                  <option value="168">7 días</option>
+                  <option value="720">30 días</option>
+                  <option value="none">Sin expiración</option>
+                </select>
+              </div>
+
+              <div className="md:col-span-4 flex flex-wrap items-center justify-between gap-3 pt-1">
+                {codesError ? (
+                  <p className="text-xs text-rose-700 dark:text-rose-400">{codesError}</p>
+                ) : (
+                  <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Solo visible para la cuenta Fundador / Administrador ({currentUser.email}).
+                  </span>
+                )}
+                <button
+                  type="submit"
+                  disabled={generatingCode}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#18181B] dark:bg-[#F4F3EE] dark:text-[#18181B] rounded-lg hover:opacity-90 disabled:opacity-50"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>
+                    {generatingCode ? 'Generando código...' : 'Generar código único de administrador'}
+                  </span>
+                </button>
+              </div>
+            </form>
+
+            {newlyGeneratedCode && (
+              <div className="rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/90 dark:bg-emerald-950/40 p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                    Nuevo código generado (guárdalo o compártelo ahora)
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyPlainCode(newlyGeneratedCode)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-900 dark:text-emerald-100 bg-white dark:bg-zinc-900 border border-emerald-300 dark:border-emerald-700 rounded-lg hover:bg-emerald-100 dark:hover:bg-zinc-800"
+                  >
+                    {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedCode ? 'Copiado' : 'Copiar código'}</span>
+                  </button>
+                </div>
+                <p className="font-metrics text-base font-semibold tracking-wider text-[#18181B] dark:text-zinc-100 bg-white/80 dark:bg-zinc-950 px-3 py-2 rounded-lg border border-emerald-200 dark:border-emerald-900 select-all">
+                  {newlyGeneratedCode}
+                </p>
+                <p className="text-[11px] text-emerald-800 dark:text-emerald-300">
+                  Por seguridad, este valor completo se muestra una sola vez y no queda guardado en texto plano.
+                </p>
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 divide-y divide-[#D6C8AF] dark:divide-zinc-800">
+            <div className="px-5 py-3 flex items-center justify-between text-xs font-semibold text-[#18181B] dark:text-zinc-100">
+              <span>Historial de códigos generados ({adminCodes.length})</span>
             </div>
-          ))}
+            {adminCodes.length === 0 ? (
+              <p className="p-6 text-xs text-zinc-500 dark:text-zinc-400 text-center">
+                Aún no generaste códigos de administrador en este servidor.
+              </p>
+            ) : (
+              adminCodes.map((codeItem) => {
+                const effectiveStatusLabel =
+                  codeItem.status === 'revocado'
+                    ? 'revocado'
+                    : codeItem.status === 'usado'
+                      ? 'usado'
+                      : codeItem.expired
+                        ? 'expirado'
+                        : 'activo';
+
+                const badgeClasses =
+                  effectiveStatusLabel === 'activo'
+                    ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                    : effectiveStatusLabel === 'revocado'
+                      ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                      : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800';
+
+                return (
+                  <div
+                    key={codeItem.id}
+                    className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-metrics font-semibold text-[#18181B] dark:text-zinc-100">
+                          {codeItem.codePreview}
+                        </span>
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-medium uppercase ${badgeClasses}`}
+                        >
+                          {effectiveStatusLabel}
+                        </span>
+                        <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {codeItem.singleUse ? 'Un solo uso' : `Multiuso (${codeItem.usedCount} uso/s)`}
+                        </span>
+                      </div>
+                      <p className="text-zinc-700 dark:text-zinc-300">{codeItem.label}</p>
+                      <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                        Creado: {new Date(codeItem.createdAt).toLocaleString('es-AR')}
+                        {codeItem.expiresAt
+                          ? ` · Expira: ${new Date(codeItem.expiresAt).toLocaleString('es-AR')}`
+                          : ' · Sin expiración'}
+                        {codeItem.usedByEmail ? ` · Usado por: ${codeItem.usedByEmail}` : ''}
+                      </p>
+                    </div>
+
+                    {effectiveStatusLabel === 'activo' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRevokeCode(codeItem.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                        <span>Revocar</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {dashboard && tab === 'roles' && isAdmin && (
+        <div className="space-y-3">
+          {dashboard.users.map((u) => {
+            const targetIsFounder = Boolean(u.isFounder || isFounderEmail(u.email));
+            return (
+              <div
+                key={u.id}
+                className="rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 p-4 flex flex-wrap items-center justify-between gap-3 text-xs"
+              >
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-semibold text-[#18181B] dark:text-zinc-100">
+                      {u.authorName} · {u.email}
+                    </p>
+                    {targetIsFounder && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded bg-[#1E40AF]/10 dark:bg-blue-950/60 text-[#1E40AF] dark:text-blue-300 border border-[#1E40AF]/25 dark:border-blue-800 text-[11px] font-medium">
+                        Fundador / Administrador
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-zinc-500 dark:text-zinc-400">
+                    Estado: {u.accountStatus} {u.isMinor ? '· Cuenta menor protegida' : ''}
+                  </p>
+                </div>
+
+                <select
+                  value={u.role}
+                  disabled={u.id === currentUser.id || targetIsFounder}
+                  onChange={async (e) => {
+                    const nextRole = e.target.value as UserRole;
+                    if (nextRole === 'admin' && u.role !== 'admin' && !isFounder) {
+                      setPromoteAdminTarget({userId: u.id, authorName: u.authorName});
+                      setPromoteAdminCode('');
+                      setPromoteAdminError(null);
+                      return;
+                    }
+                    try {
+                      await changeUserRoleWithOptionalCode({
+                        authToken,
+                        targetUserId: u.id,
+                        role: nextRole,
+                      });
+                      setActionFeedback(`Permisos de ${u.authorName} actualizados a ${nextRole}.`);
+                      await loadDashboard();
+                    } catch (err) {
+                      setActionFeedback(
+                        err instanceof Error ? err.message : 'No se pudo actualizar el rol.'
+                      );
+                    }
+                  }}
+                  className="rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-1.5 text-xs text-[#18181B] dark:text-zinc-100 disabled:opacity-60"
+                >
+                  <option value="user">Usuario estándar</option>
+                  <option value="moderator">Moderador</option>
+                  <option value="admin">Administrador</option>
+                </select>
+              </div>
+            );
+          })}
+
+          {promoteAdminTarget && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+              <div className="w-full max-w-md rounded-2xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 p-6 shadow-2xl space-y-4">
+                <h4 className="font-editorial text-xl font-semibold text-[#18181B] dark:text-zinc-100">
+                  Validar código de administrador
+                </h4>
+                <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                  Para elevar a <strong>{promoteAdminTarget.authorName}</strong> al rol de Administrador, ingresa un código único vigente emitido por la cuenta Fundador / Administrador.
+                </p>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setPromoteAdminError(null);
+                    try {
+                      await changeUserRoleWithOptionalCode({
+                        authToken,
+                        targetUserId: promoteAdminTarget.userId,
+                        role: 'admin',
+                        adminCode: promoteAdminCode,
+                      });
+                      setActionFeedback(
+                        `Permisos de ${promoteAdminTarget.authorName} actualizados a Administrador.`
+                      );
+                      setPromoteAdminTarget(null);
+                      setPromoteAdminCode('');
+                      await loadDashboard();
+                    } catch (err) {
+                      setPromoteAdminError(
+                        err instanceof Error ? err.message : 'Código inválido o expirado.'
+                      );
+                    }
+                  }}
+                  className="space-y-3"
+                >
+                  <input
+                    type="text"
+                    required
+                    value={promoteAdminCode}
+                    onChange={(e) => setPromoteAdminCode(e.target.value)}
+                    placeholder="ESC-ADM-XXXX-XXXX-XXXX"
+                    className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-sm font-metrics uppercase text-[#18181B] dark:text-zinc-100"
+                  />
+                  {promoteAdminError && (
+                    <p className="text-xs text-rose-700 dark:text-rose-400">{promoteAdminError}</p>
+                  )}
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPromoteAdminTarget(null)}
+                      className="px-3 py-1.5 text-xs border border-[#C9B99C] dark:border-zinc-700 rounded-lg text-[#18181B] dark:text-zinc-100"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-1.5 text-xs font-medium text-white bg-[#18181B] dark:bg-zinc-100 dark:text-zinc-900 rounded-lg"
+                    >
+                      Validar y otorgar rol
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

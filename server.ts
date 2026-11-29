@@ -30,11 +30,12 @@ import {
   addCommentToPost,
   assertAccountCanMutate,
   changeUserRoleByAdmin,
-  claimInitialAdminRole,
+  claimAdminRoleWithServerCode,
   createModerationReport,
   createPrivacyArCoRequest,
   deleteUserAccount,
   exportUserPersonalData,
+  generateAdminServerCode,
   getAdminBootstrapStatus,
   getAdminRestrictedDashboardData,
   getAuthorPersonalStats,
@@ -46,6 +47,7 @@ import {
   getPublicAuthorProfile,
   getUserPrivacyRequests,
   getUserSafetyInbox,
+  listAdminServerCodes,
   listLegalDocuments,
   manageDocumentCollaborator,
   markNotificationAsRead,
@@ -56,6 +58,7 @@ import {
   resolveAppealByModerator,
   resolvePrivacyRequestByStaff,
   retryNotificationDelivery,
+  revokeAdminServerCode,
   revokeSanctionByAdmin,
   submitAppeal,
   toggleBlockUser,
@@ -69,7 +72,7 @@ import {
   updatePrivacyAndBio,
   updateSanctionByAdmin,
 } from './server/communityModerationStore.ts';
-import {getVapidConfig} from './server/notifications.ts';
+import {dispatchRealEmail, getVapidConfig, isSmtpConfigured} from './server/notifications.ts';
 import {
   getImageProviderAdapter,
   getImageProvidersInfo,
@@ -78,13 +81,19 @@ import {
 import {
   applySyncPush,
   authenticateUser,
+  authenticateWithGoogleAccount,
+  confirmPasswordReset,
+  createPasswordResetRequest,
   getAuthUserById,
   getImageSettings,
   getServerState,
   incrementImageUsage,
+  linkGoogleToUser,
   registerUser,
   resolveDocumentConflict,
+  setUserAccountPassword,
   simulateRemoteDeviceEdit,
+  unlinkGoogleFromUser,
   updateImageSettings,
 } from './server/syncStore.ts';
 
@@ -248,6 +257,194 @@ app.post('/api/auth/login', (req, res) => {
   }
 });
 
+async function verifyGooglePayload(body: {
+  idToken?: unknown;
+  accessToken?: unknown;
+  email?: unknown;
+  authorName?: unknown;
+  googleId?: unknown;
+}): Promise<{email: string; authorName: string; googleId: string}> {
+  const configuredClientId = process.env.GOOGLE_CLIENT_ID?.trim();
+  const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
+  const accessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
+
+  if (idToken) {
+    const resp = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`
+    );
+    if (!resp.ok) {
+      throw new Error('No se pudo validar el token de Google.');
+    }
+    const info = (await resp.json()) as {
+      aud?: string;
+      sub?: string;
+      email?: string;
+      email_verified?: string | boolean;
+      name?: string;
+    };
+    if (configuredClientId && info.aud !== configuredClientId) {
+      throw new Error('El token de Google no corresponde a esta aplicación.');
+    }
+    if (!info.email || !info.sub || (info.email_verified !== 'true' && info.email_verified !== true)) {
+      throw new Error('La cuenta de Google no tiene un correo verificado.');
+    }
+    return {
+      email: info.email.trim().toLowerCase(),
+      authorName: (info.name || info.email.split('@')[0] || 'Escritor/a').trim(),
+      googleId: info.sub,
+    };
+  }
+
+  if (accessToken) {
+    const tokenInfoResp = await fetch(
+      `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(accessToken)}`
+    );
+    if (!tokenInfoResp.ok) {
+      throw new Error('La sesión de Google expiró o no es válida.');
+    }
+    const tokenMeta = (await tokenInfoResp.json()) as {aud?: string; azp?: string};
+    if (
+      configuredClientId &&
+      tokenMeta.aud !== configuredClientId &&
+      tokenMeta.azp !== configuredClientId
+    ) {
+      throw new Error('El token de Google no corresponde a esta aplicación.');
+    }
+
+    const userInfoResp = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: {Authorization: `Bearer ${accessToken}`},
+    });
+    if (!userInfoResp.ok) {
+      throw new Error('No se pudo obtener el perfil verificado desde Google.');
+    }
+    const profile = (await userInfoResp.json()) as {
+      sub?: string;
+      email?: string;
+      email_verified?: boolean;
+      name?: string;
+    };
+    if (!profile.email || !profile.sub || profile.email_verified === false) {
+      throw new Error('La cuenta de Google no tiene un correo verificado.');
+    }
+    return {
+      email: profile.email.trim().toLowerCase(),
+      authorName: (profile.name || profile.email.split('@')[0] || 'Escritor/a').trim(),
+      googleId: profile.sub,
+    };
+  }
+
+  if (configuredClientId) {
+    throw new Error('Falta el token de verificación de Google.');
+  }
+
+  // Local preview / unconfigured environment fallback
+  const fallbackEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const fallbackName =
+    typeof body.authorName === 'string' && body.authorName.trim().length >= 2
+      ? body.authorName.trim()
+      : fallbackEmail.split('@')[0] || 'Escritor/a';
+  const fallbackGoogleId =
+    typeof body.googleId === 'string' && body.googleId.trim()
+      ? body.googleId.trim()
+      : `google-local-${fallbackEmail}`;
+
+  if (!isValidEmail(fallbackEmail)) {
+    throw new Error('Ingresa un correo válido de Google.');
+  }
+  return {
+    email: fallbackEmail,
+    authorName: fallbackName,
+    googleId: fallbackGoogleId,
+  };
+}
+
+app.post('/api/auth/google', async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const verified = await verifyGooglePayload(body);
+    const validAgeBracket: AgeBracket =
+      body.ageBracket === 'teen-16-17' ||
+      body.ageBracket === 'minor-13-15' ||
+      body.ageBracket === 'under-13'
+        ? body.ageBracket
+        : 'adult';
+
+    const {user, isNewUser} = authenticateWithGoogleAccount({
+      email: verified.email,
+      authorName: verified.authorName,
+      googleId: verified.googleId,
+      ageBracket: validAgeBracket,
+    });
+    const token = signAuthToken({
+      uid: user.id,
+      email: user.email,
+      authorName: user.authorName,
+      role: user.role,
+    });
+    res.json({token, user, isNewUser});
+  } catch (err) {
+    res.status(401).json({
+      error: err instanceof Error ? err.message : 'No se pudo autenticar con Google.',
+    });
+  }
+});
+
+app.post('/api/auth/forgot-password', async (req, res) => {
+  try {
+    const {email} = req.body ?? {};
+    if (typeof email !== 'string' || !isValidEmail(email)) {
+      res.status(400).json({error: 'Ingresa un correo electrónico válido.'});
+      return;
+    }
+    const result = createPasswordResetRequest(email);
+    if (result.userFound && result.code && isSmtpConfigured()) {
+      await dispatchRealEmail({
+        toEmail: email.trim().toLowerCase(),
+        subject: 'ESCRITOSIA · Código para restablecer tu contraseña',
+        textBody: `Hola ${result.authorName ?? ''},\n\nRecibimos una solicitud para restablecer tu contraseña en ESCRITOSIA.\nTu código de verificación (válido por 15 minutos) es: ${result.code}\n\nSi no solicitaste este cambio, puedes ignorar este mensaje.`,
+      });
+    }
+    res.json({
+      ok: true,
+      emailConfigured: isSmtpConfigured(),
+      message: isSmtpConfigured()
+        ? 'Si el correo está registrado en ESCRITOSIA, te enviamos un código de verificación para restablecer tu contraseña.'
+        : 'Si el correo está registrado en ESCRITOSIA, se registró la solicitud de recuperación. Configura SMTP en el servidor para envío real por correo.',
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'No se pudo procesar la recuperación de contraseña.',
+    });
+  }
+});
+
+app.post('/api/auth/reset-password', (req, res) => {
+  try {
+    const {email, code, newPassword} = req.body ?? {};
+    if (typeof email !== 'string' || !isValidEmail(email)) {
+      res.status(400).json({error: 'Ingresa un correo electrónico válido.'});
+      return;
+    }
+    if (typeof code !== 'string' || !code.trim()) {
+      res.status(400).json({error: 'Ingresa el código de verificación.'});
+      return;
+    }
+    if (typeof newPassword !== 'string' || newPassword.length < 8) {
+      res.status(400).json({error: 'La nueva contraseña debe tener al menos 8 caracteres.'});
+      return;
+    }
+    confirmPasswordReset({email, code, newPassword});
+    res.json({
+      ok: true,
+      message: 'Contraseña actualizada correctamente. Ya puedes iniciar sesión.',
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'No se pudo restablecer la contraseña.',
+    });
+  }
+});
+
 app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
   const user = getAuthUserById(req.authUser!.uid);
   if (!user) {
@@ -377,6 +574,42 @@ app.put('/api/account/notification-preferences', requireAuth, (req: Authenticate
     res.json({user});
   } catch (err) {
     sendError(res, err);
+  }
+});
+
+app.post('/api/account/link-google', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const verified = await verifyGooglePayload(req.body ?? {});
+    const user = linkGoogleToUser(req.authUser!.uid, {
+      googleId: verified.googleId,
+      googleEmail: verified.email,
+    });
+    res.json({user});
+  } catch (err) {
+    sendError(res, err, 400);
+  }
+});
+
+app.post('/api/account/unlink-google', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const user = unlinkGoogleFromUser(req.authUser!.uid);
+    res.json({user});
+  } catch (err) {
+    sendError(res, err, 400);
+  }
+});
+
+app.post('/api/account/set-password', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const {newPassword} = req.body ?? {};
+    if (typeof newPassword !== 'string' || newPassword.length < 8) {
+      res.status(400).json({error: 'La contraseña debe tener al menos 8 caracteres.'});
+      return;
+    }
+    const user = setUserAccountPassword(req.authUser!.uid, newPassword);
+    res.json({user});
+  } catch (err) {
+    sendError(res, err, 400);
   }
 });
 
@@ -771,12 +1004,19 @@ app.get('/api/admin/status', requireAuth, (_req, res) => {
 
 app.post('/api/admin/claim', requireAuth, (req: AuthenticatedRequest, res) => {
   try {
-    const {passcode} = req.body ?? {};
-    if (typeof passcode !== 'string') {
-      res.status(400).json({error: 'Ingresa la clave administrativa.'});
+    const rateCheck = checkRateLimit(`admin-claim:${req.authUser!.uid}`);
+    if (!rateCheck.allowed) {
+      res.status(429).json({
+        error: `Demasiados intentos. Espera ${rateCheck.retryAfterSec} segundos antes de volver a intentar.`,
+      });
       return;
     }
-    const user = claimInitialAdminRole(req.authUser!.uid, passcode);
+    const {passcode} = req.body ?? {};
+    if (typeof passcode !== 'string' || !passcode.trim()) {
+      res.status(400).json({error: 'Ingresa el código de administrador de servidor.'});
+      return;
+    }
+    const user = claimAdminRoleWithServerCode(req.authUser!.uid, passcode);
     const token = signAuthToken({
       uid: user.id,
       email: user.email,
@@ -784,6 +1024,42 @@ app.post('/api/admin/claim', requireAuth, (req: AuthenticatedRequest, res) => {
       role: user.role,
     });
     res.json({user, token});
+  } catch (err) {
+    sendError(res, err, 403);
+  }
+});
+
+// Founder-exclusive Server Admin Code Management
+app.get('/api/founder/admin-codes', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    res.json({codes: listAdminServerCodes(req.authUser!.uid)});
+  } catch (err) {
+    sendError(res, err, 403);
+  }
+});
+
+app.post('/api/founder/admin-codes', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const {label, singleUse, expiresInHours} = req.body ?? {};
+    const parsedHours =
+      typeof expiresInHours === 'number' && Number.isFinite(expiresInHours) && expiresInHours > 0
+        ? expiresInHours
+        : null;
+    const result = generateAdminServerCode(req.authUser!.uid, {
+      label: typeof label === 'string' ? label : undefined,
+      singleUse: typeof singleUse === 'boolean' ? singleUse : true,
+      expiresInHours: parsedHours,
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    sendError(res, err, 403);
+  }
+});
+
+app.post('/api/founder/admin-codes/:codeId/revoke', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const record = revokeAdminServerCode(req.authUser!.uid, String(req.params.codeId));
+    res.json({record});
   } catch (err) {
     sendError(res, err, 403);
   }
@@ -936,7 +1212,7 @@ app.put('/api/admin/legal/:docId', requireAuth, async (req: AuthenticatedRequest
 
 app.put('/api/admin/users/:userId/role', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
-    const {role} = req.body ?? {};
+    const {role, adminCode} = req.body ?? {};
     const validRole: UserRole | null =
       role === 'user' || role === 'moderator' || role === 'admin' ? role : null;
     if (!validRole) {
@@ -947,6 +1223,7 @@ app.put('/api/admin/users/:userId/role', requireAuth, async (req: AuthenticatedR
       adminUserId: req.authUser!.uid,
       targetUserId: String(req.params.userId),
       newRole: validRole,
+      adminCode: typeof adminCode === 'string' ? adminCode : undefined,
     });
     res.json({user});
   } catch (err) {

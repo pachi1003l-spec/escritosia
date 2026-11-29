@@ -31,6 +31,25 @@ export type ImageUsageTarget =
 
 export type UserRole = 'user' | 'moderator' | 'admin';
 
+export type AdminServerCodeStatus = 'activo' | 'usado' | 'revocado';
+
+export interface AdminServerCodeRecord {
+  id: string;
+  label: string;
+  codePreview: string;
+  singleUse: boolean;
+  expiresAt: string | null;
+  expired: boolean;
+  status: AdminServerCodeStatus;
+  createdAt: string;
+  createdByUserId: string;
+  createdByName: string;
+  usedCount: number;
+  usedAt?: string | null;
+  usedByEmail?: string | null;
+  revokedAt?: string | null;
+}
+
 export type AgeBracket = 'adult' | 'teen-16-17' | 'minor-13-15' | 'under-13';
 
 export type AccountStatus = 'active' | 'temporarily_suspended' | 'permanently_suspended';
@@ -232,6 +251,10 @@ export interface AuthUser {
   acceptedPolicies: PolicyConsentRecord[];
   pendingPolicyUpdates?: LegalDocumentId[];
   unreadNotificationsCount?: number;
+  googleLinked?: boolean;
+  googleEmail?: string | null;
+  hasPassword?: boolean;
+  isFounder?: boolean;
 }
 
 export interface AccountProfile {

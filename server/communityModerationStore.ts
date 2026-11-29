@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 import type {
   AdminAuditEntry,
+  AdminServerCodeRecord,
+  AdminServerCodeStatus,
   AgeRating,
   AppealStatus,
   CommentPolicy,
@@ -25,7 +27,7 @@ import type {
   UserNotification,
   UserRole,
 } from '../src/types/escritosia.ts';
-import {hashPassword, verifyPassword} from './auth.ts';
+import {verifyPassword} from './auth.ts';
 import {checkContentSafety} from './legalDefaults.ts';
 import {
   buildModerationEmailText,
@@ -35,12 +37,14 @@ import {
   type StoredPushSubscription,
 } from './notifications.ts';
 import {
+  isFounderUser,
   loadDb,
   normalizeUserRecord,
   requireUserWorkspace,
   saveDb,
   toPublicAuthUser,
   type ServerDatabase,
+  type StoredAdminServerCode,
   type StoredCommunityPost,
   type StoredUser,
 } from './syncStore.ts';
@@ -1681,47 +1685,218 @@ export function removePushSubscription(userId: string, endpoint?: string) {
   return {subscribed: false, count: user.pushSubscriptions.length};
 }
 
-// ---------- Admin Bootstrap & Security Dashboard ----------
+// ---------- Dynamic Founder Server Admin Codes & Security Dashboard ----------
 
-export function getAdminBootstrapStatus() {
-  const db = loadDb();
-  const envPasscode = process.env.ADMIN_PASSCODE?.trim() ?? '';
-  const hasAdmin = db.users.some((u) => u.role === 'admin');
+function normalizeAdminCodeInput(rawCode: string): string {
+  return rawCode.trim().toUpperCase();
+}
+
+function hashAdminServerCode(rawCode: string): string {
+  return crypto.createHash('sha256').update(normalizeAdminCodeInput(rawCode)).digest('hex');
+}
+
+function toAdminCodeRecord(entry: StoredAdminServerCode): AdminServerCodeRecord {
+  const nowIso = new Date().toISOString();
+  const expired = Boolean(entry.expiresAt && entry.expiresAt <= nowIso);
+  const status: AdminServerCodeStatus = entry.revokedAt
+    ? 'revocado'
+    : entry.singleUse && entry.usedAt
+      ? 'usado'
+      : 'activo';
+
   return {
-    adminClaimed: hasAdmin || db.securityConfig.adminClaimed,
-    requiresEnvPasscode: envPasscode.length > 0,
+    id: entry.id,
+    label: entry.label,
+    codePreview: entry.codePreview,
+    singleUse: entry.singleUse,
+    expiresAt: entry.expiresAt,
+    expired,
+    status,
+    createdAt: entry.createdAt,
+    createdByUserId: entry.createdByUserId,
+    createdByName: entry.createdByName,
+    usedCount: entry.usedCount,
+    usedAt: entry.usedAt ?? null,
+    usedByEmail: entry.usedByEmail ?? null,
+    revokedAt: entry.revokedAt ?? null,
   };
 }
 
-export function claimInitialAdminRole(userId: string, passcode: string) {
+function assertFounderActor(db: ServerDatabase, actorUserId: string): StoredUser {
+  const actor = getEffectiveUser(db, actorUserId);
+  if (actor.role !== 'admin' || !isFounderUser(actor)) {
+    throw new Error(
+      'Acceso denegado: esta función es exclusiva de la cuenta Fundador / Administrador.'
+    );
+  }
+  return actor;
+}
+
+function consumeValidAdminServerCode(
+  db: ServerDatabase,
+  targetUser: StoredUser,
+  actor: StoredUser,
+  rawCode: string
+): StoredAdminServerCode {
+  const normalized = normalizeAdminCodeInput(rawCode);
+  if (!normalized || normalized.length < 8) {
+    throw new Error('Ingresa un código válido de administrador de servidor generado por el Fundador.');
+  }
+
+  const codes = Array.isArray(db.adminCodes) ? db.adminCodes : [];
+  const candidateHash = hashAdminServerCode(normalized);
+  const entry = codes.find((c) => c.codeHash === candidateHash);
+  if (!entry) {
+    throw new Error('El código de administrador no es válido o no existe en este servidor.');
+  }
+  if (entry.revokedAt) {
+    throw new Error('Este código de administrador fue revocado por el Fundador.');
+  }
+  if (entry.singleUse && entry.usedAt) {
+    throw new Error('Este código de un solo uso ya fue utilizado anteriormente.');
+  }
+  if (entry.expiresAt && entry.expiresAt <= new Date().toISOString()) {
+    throw new Error('Este código de administrador ha expirado.');
+  }
+
+  const nowIso = new Date().toISOString();
+  entry.usedCount = (entry.usedCount ?? 0) + 1;
+  entry.usedAt = nowIso;
+  entry.usedByUserId = targetUser.id;
+  entry.usedByEmail = targetUser.email;
+
+  appendAudit(
+    db,
+    actor,
+    'validar_codigo_admin',
+    'admin_code',
+    entry.id,
+    `Código ${entry.codePreview} validado para otorgar rol Administrador a ${targetUser.email}`
+  );
+
+  return entry;
+}
+
+export function getAdminBootstrapStatus() {
+  const db = loadDb();
+  const hasAdmin = db.users.some((u) => u.role === 'admin' || isFounderUser(u));
+  return {
+    adminClaimed: hasAdmin || db.securityConfig.adminClaimed,
+    dynamicCodeSystem: true,
+  };
+}
+
+export function listAdminServerCodes(actorUserId: string): AdminServerCodeRecord[] {
+  const db = loadDb();
+  assertFounderActor(db, actorUserId);
+  const codes = Array.isArray(db.adminCodes) ? db.adminCodes : [];
+  return codes.map(toAdminCodeRecord);
+}
+
+export function generateAdminServerCode(
+  actorUserId: string,
+  params: {
+    label?: string;
+    singleUse?: boolean;
+    expiresInHours?: number | null;
+  }
+): {record: AdminServerCodeRecord; plainCode: string} {
+  const db = loadDb();
+  const founder = assertFounderActor(db, actorUserId);
+  const rawHex = crypto.randomBytes(6).toString('hex').toUpperCase();
+  const plainCode = `ESC-ADM-${rawHex.slice(0, 4)}-${rawHex.slice(4, 8)}-${rawHex.slice(8, 12)}`;
+  const codePreview = `ESC-ADM-••••-${rawHex.slice(8, 12)}`;
+  const nowIso = new Date().toISOString();
+
+  const singleUse = params.singleUse !== false;
+  const hours =
+    typeof params.expiresInHours === 'number' && Number.isFinite(params.expiresInHours) && params.expiresInHours > 0
+      ? Math.min(24 * 365, Math.max(1, Math.round(params.expiresInHours)))
+      : null;
+  const expiresAt = hours ? new Date(Date.now() + hours * 3600_000).toISOString() : null;
+  const label = (params.label ?? '').trim().slice(0, 80) || 'Código de administrador de servidor';
+
+  const entry: StoredAdminServerCode = {
+    id: `admcode-${crypto.randomUUID().slice(0, 10)}`,
+    label,
+    codeHash: hashAdminServerCode(plainCode),
+    codePreview,
+    singleUse,
+    expiresAt,
+    createdAt: nowIso,
+    createdByUserId: founder.id,
+    createdByName: founder.authorName,
+    usedCount: 0,
+    usedAt: null,
+    usedByUserId: null,
+    usedByEmail: null,
+    revokedAt: null,
+  };
+
+  db.adminCodes = [entry, ...(Array.isArray(db.adminCodes) ? db.adminCodes : [])];
+  appendAudit(
+    db,
+    founder,
+    'generar_codigo_admin',
+    'admin_code',
+    entry.id,
+    `${entry.codePreview} (${singleUse ? 'un solo uso' : 'multiuso'}${expiresAt ? `, expira ${expiresAt}` : ', sin expiración'})`
+  );
+  saveDb(db);
+
+  return {
+    record: toAdminCodeRecord(entry),
+    plainCode,
+  };
+}
+
+export function revokeAdminServerCode(actorUserId: string, codeId: string): AdminServerCodeRecord {
+  const db = loadDb();
+  const founder = assertFounderActor(db, actorUserId);
+  const codes = Array.isArray(db.adminCodes) ? db.adminCodes : [];
+  const entry = codes.find((c) => c.id === codeId);
+  if (!entry) {
+    throw new Error('Código de administrador no encontrado.');
+  }
+  if (entry.revokedAt) {
+    throw new Error('Este código ya fue revocado.');
+  }
+
+  entry.revokedAt = new Date().toISOString();
+  appendAudit(
+    db,
+    founder,
+    'revocar_codigo_admin',
+    'admin_code',
+    entry.id,
+    `Código revocado: ${entry.codePreview}`
+  );
+  saveDb(db);
+  return toAdminCodeRecord(entry);
+}
+
+export function claimAdminRoleWithServerCode(userId: string, passcode: string) {
   const db = loadDb();
   const user = getEffectiveUser(db, userId);
-  const envPasscode = process.env.ADMIN_PASSCODE?.trim() ?? '';
 
-  if (envPasscode) {
-    if (passcode !== envPasscode) {
-      throw new Error('El código de administrador del servidor no coincide.');
-    }
+  if (isFounderUser(user)) {
     user.role = 'admin';
     db.securityConfig.adminClaimed = true;
-    appendAudit(db, user, 'reclamar_admin_env', 'user', user.id, 'Rol Administrador activado mediante credencial del servidor');
     saveDb(db);
     return toPublicAuthUser(db, user);
   }
 
-  const hasAdmin = db.users.some((u) => u.role === 'admin');
-  if (hasAdmin || db.securityConfig.adminClaimed) {
-    throw new Error('La administración inicial ya fue reclamada. Solicita acceso a un Administrador existente.');
-  }
-
-  if (passcode.trim().length < 8) {
-    throw new Error('Define una clave administrativa de al menos 8 caracteres.');
-  }
-
-  db.securityConfig.adminPasscodeHash = hashPassword(passcode.trim());
-  db.securityConfig.adminClaimed = true;
+  consumeValidAdminServerCode(db, user, user, passcode);
   user.role = 'admin';
-  appendAudit(db, user, 'configurar_admin_inicial', 'user', user.id, 'Configuración inicial del primer Administrador de Seguridad');
+  db.securityConfig.adminClaimed = true;
+  appendAudit(
+    db,
+    user,
+    'activar_admin_con_codigo',
+    'user',
+    user.id,
+    'Rol Administrador activado mediante código dinámico emitido por el Fundador'
+  );
   saveDb(db);
   return toPublicAuthUser(db, user);
 }
@@ -1739,7 +1914,8 @@ export function getModerationDashboardData(actorUserId: string) {
           id: u.id,
           authorName: u.authorName,
           email: u.email,
-          role: u.role,
+          role: isFounderUser(u) ? ('admin' as UserRole) : u.role,
+          isFounder: isFounderUser(u),
           isMinor: u.isMinor,
           accountStatus: u.accountStatus,
           createdAt: u.createdAt,
@@ -2021,6 +2197,7 @@ export async function changeUserRoleByAdmin(params: {
   adminUserId: string;
   targetUserId: string;
   newRole: UserRole;
+  adminCode?: string;
 }) {
   const db = loadDb();
   const admin = getEffectiveUser(db, params.adminUserId);
@@ -2031,6 +2208,12 @@ export async function changeUserRoleByAdmin(params: {
     throw new Error('No puedes quitarte el rol de Administrador a ti mismo.');
   }
   const target = getEffectiveUser(db, params.targetUserId);
+  if (isFounderUser(target) && params.newRole !== 'admin') {
+    throw new Error('No se puede modificar ni degradar el rol de la cuenta Fundador / Administrador.');
+  }
+  if (params.newRole === 'admin' && target.role !== 'admin' && !isFounderUser(admin)) {
+    consumeValidAdminServerCode(db, target, admin, params.adminCode ?? '');
+  }
   target.role = params.newRole;
 
   appendAudit(

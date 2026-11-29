@@ -1,8 +1,21 @@
 import {Eye, EyeOff, Lock, Moon, Scale, ShieldCheck, Sun, WifiOff} from 'lucide-react';
 import React, {useState} from 'react';
+import {
+  authenticateWithGoogle,
+  confirmPasswordReset,
+  isGoogleClientConfigured,
+  loginWithEmailPassword,
+  obtainGoogleCredentialFromGIS,
+  registerWithEmailPassword,
+  requestPasswordReset,
+} from '../services/authService';
 import type {AgeBracket, AuthUser, LegalDocumentId} from '../types/escritosia';
 import {AppIcon, AppLogotype} from './BrandAssets';
 import {LegalCenterView} from './LegalCenterView';
+import {PWAInstallButton} from './PWAInstallButton';
+
+const GOOGLE_CLIENT_ID =
+  (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() ?? '';
 
 interface AuthGateProps {
   isOnline: boolean;
@@ -10,6 +23,27 @@ interface AuthGateProps {
   onToggleDarkMode: () => void;
   onAuthenticated: (session: {token: string; user: AuthUser}) => void;
 }
+
+const GoogleLogoIcon: React.FC<{className?: string}> = ({className = 'w-4 h-4'}) => (
+  <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+    <path
+      fill="#4285F4"
+      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+    />
+  </svg>
+);
 
 export const AuthGate: React.FC<AuthGateProps> = ({
   isOnline,
@@ -28,6 +62,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [legalModalDoc, setLegalModalDoc] = useState<{
     section: 'legal' | 'help';
@@ -37,60 +72,27 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [showForgotPassword, setShowForgotPassword] = useState(false);
   const [recoveryStep, setRecoveryStep] = useState<'email' | 'code' | 'new-password' | 'success'>('email');
   const [recoveryEmail, setRecoveryEmail] = useState('');
-  const [generatedCode, setGeneratedCode] = useState('');
   const [inputCode, setInputCode] = useState('');
-  const [codeExpiresAt, setCodeExpiresAt] = useState(0);
   const [recoveryNewPass, setRecoveryNewPass] = useState('');
   const [recoveryConfirmPass, setRecoveryConfirmPass] = useState('');
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [recoveryMsg, setRecoveryMsg] = useState<string | null>(null);
+  const [recoveryPreviewCode, setRecoveryPreviewCode] = useState<string | null>(null);
+  const [recoverySubmitting, setRecoverySubmitting] = useState(false);
 
-  const defaultPrivacy = {
-    profileVisibility: 'community' as const,
-    defaultPostVisibility: 'private' as const,
-    allowCommentsFrom: 'everyone' as const,
-    allowCollaboratorInvites: true,
-    showStatsPublicly: true,
-  };
-  const defaultNotifications = {
-    likes: true,
-    comments: true,
-    newFollowers: true,
-    collabInvites: true,
-    workActivity: true,
-    platformUpdates: true,
-    channels: {inApp: true, email: true, push: true},
-  };
-  const defaultPolicies = [
-    {docId: 'terms' as const, version: '1.0.0', acceptedAt: new Date().toISOString()},
-    {docId: 'privacy' as const, version: '1.0.0', acceptedAt: new Date().toISOString()},
-    {docId: 'coexistence' as const, version: '1.0.0', acceptedAt: new Date().toISOString()},
-    {docId: 'content' as const, version: '1.0.0', acceptedAt: new Date().toISOString()},
-    {docId: 'intellectual_property' as const, version: '1.0.0', acceptedAt: new Date().toISOString()},
-    {docId: 'moderation' as const, version: '1.0.0', acceptedAt: new Date().toISOString()},
-  ];
+  const [showGooglePreviewModal, setShowGooglePreviewModal] = useState(false);
+  const [googlePreviewEmail, setGooglePreviewEmail] = useState('');
+  const [googlePreviewName, setGooglePreviewName] = useState('');
+  const [googlePreviewError, setGooglePreviewError] = useState<string | null>(null);
 
-  const handleLoginAsCreator = () => {
-    const creatorUser: AuthUser = {
-      id: 'usr-pachi-creator',
-      authorName: 'Pachi (Creador y Editor)',
-      email: 'pachi.1003l@gmail.com',
-      role: 'admin',
-      ageBracket: 'adult',
-      isMinor: false,
-      accountStatus: 'active',
-      suspendedUntil: null,
-      suspensionReason: null,
-      unreadNotificationsCount: 0,
-      pendingPolicyUpdates: [],
-      privacySettings: defaultPrivacy,
-      notificationPreferences: defaultNotifications,
-      acceptedPolicies: defaultPolicies,
-    };
-    onAuthenticated({
-      token: `local-token-pachi-creator-${Date.now()}`,
-      user: creatorUser,
-    });
+  const persistAndCompleteSession = (session: {token: string; user: AuthUser}) => {
+    try {
+      window.localStorage.setItem('escritosia_sesion', JSON.stringify(session));
+      window.localStorage.setItem('escritosia_session', JSON.stringify(session));
+    } catch {
+      // Ignore storage errors
+    }
+    onAuthenticated(session);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -120,16 +122,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
     setSubmitting(true);
     try {
-      const endpoint = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
-      const body =
+      const session =
         mode === 'register'
-          ? {
+          ? await registerWithEmailPassword({
               authorName: authorName.trim(),
               email: email.trim(),
               password,
               ageBracket,
-              termsAccepted,
               privacyAccepted,
+              termsAccepted,
               acceptedPolicyIds: [
                 'terms',
                 'privacy',
@@ -138,147 +139,83 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 'intellectual_property',
                 'moderation',
               ],
-            }
-          : {
+            })
+          : await loginWithEmailPassword({
               email: email.trim(),
               password,
-            };
+            });
 
-      let token: string | undefined;
-      let user: AuthUser | undefined;
-
-      try {
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify(body),
-        });
-        const contentType = res.headers.get('content-type') || '';
-        if (res.ok && contentType.includes('application/json')) {
-          const data = (await res.json()) as {
-            error?: string;
-            token?: string;
-            user?: AuthUser;
-          };
-          if (data.token && data.user) {
-            token = data.token;
-            user = data.user;
-          }
-        }
-      } catch {
-        // Fall back to local client auth storage if API endpoint is unreachable or 404 on static host (Vercel)
-      }
-
-      if (!token || !user) {
-        const localUsersKey = 'escritosia_local_users';
-        const rawUsers = window.localStorage.getItem(localUsersKey);
-        let users: Array<{email: string; password: string; user: AuthUser}> = [];
-        try {
-          users = rawUsers ? JSON.parse(rawUsers) : [];
-        } catch {
-          users = [];
-        }
-
-        const normalizedEmail = email.trim().toLowerCase();
-        const isAdminCreator = normalizedEmail === 'pachi.1003l@gmail.com';
-
-        if (mode === 'register') {
-          const existing = users.find((u) => u.email.toLowerCase() === normalizedEmail);
-          if (existing) {
-            throw new Error('Ya existe una cuenta registrada con este correo electrónico.');
-          }
-          const newUser: AuthUser = {
-            id: `usr-local-${crypto.randomUUID().slice(0, 8)}`,
-            authorName: authorName.trim() || (isAdminCreator ? 'Pachi (Creador y Editor)' : 'Autor Literario'),
-            email: email.trim(),
-            role: isAdminCreator ? 'admin' : 'user',
-            ageBracket: 'adult',
-            isMinor: false,
-            accountStatus: 'active',
-            suspendedUntil: null,
-            suspensionReason: null,
-            unreadNotificationsCount: 0,
-            pendingPolicyUpdates: [],
-            privacySettings: defaultPrivacy,
-            notificationPreferences: defaultNotifications,
-            acceptedPolicies: defaultPolicies,
-          };
-          users.push({email: normalizedEmail, password, user: newUser});
-          window.localStorage.setItem(localUsersKey, JSON.stringify(users));
-          token = `local-token-${newUser.id}-${Date.now()}`;
-          user = newUser;
-        } else {
-          const found = users.find((u) => u.email.toLowerCase() === normalizedEmail);
-          if (!found && isAdminCreator) {
-            const adminUser: AuthUser = {
-              id: 'usr-pachi-creator',
-              authorName: 'Pachi (Creador y Editor)',
-              email: 'pachi.1003l@gmail.com',
-              role: 'admin',
-              ageBracket: 'adult',
-              isMinor: false,
-              accountStatus: 'active',
-              suspendedUntil: null,
-              suspensionReason: null,
-              unreadNotificationsCount: 0,
-              pendingPolicyUpdates: [],
-              privacySettings: defaultPrivacy,
-              notificationPreferences: defaultNotifications,
-              acceptedPolicies: defaultPolicies,
-            };
-            users.push({email: normalizedEmail, password, user: adminUser});
-            window.localStorage.setItem(localUsersKey, JSON.stringify(users));
-            token = `local-token-${adminUser.id}-${Date.now()}`;
-            user = adminUser;
-          } else if (!found) {
-            // If user typed any email in login mode on Vercel static host without backend registration, auto-create account gracefully
-            const autoUser: AuthUser = {
-              id: `usr-local-${crypto.randomUUID().slice(0, 8)}`,
-              authorName: normalizedEmail.split('@')[0] || 'Autor Literario',
-              email: email.trim(),
-              role: isAdminCreator ? 'admin' : 'user',
-              ageBracket: 'adult',
-              isMinor: false,
-              accountStatus: 'active',
-              suspendedUntil: null,
-              suspensionReason: null,
-              unreadNotificationsCount: 0,
-              pendingPolicyUpdates: [],
-              privacySettings: defaultPrivacy,
-              notificationPreferences: defaultNotifications,
-              acceptedPolicies: defaultPolicies,
-            };
-            users.push({email: normalizedEmail, password, user: autoUser});
-            window.localStorage.setItem(localUsersKey, JSON.stringify(users));
-            token = `local-token-${autoUser.id}-${Date.now()}`;
-            user = autoUser;
-          } else {
-            token = `local-token-${found.user.id}-${Date.now()}`;
-            user = {
-              ...found.user,
-              role: isAdminCreator ? 'admin' : found.user.role,
-            };
-          }
-        }
-      }
-
-      if (user.email.toLowerCase() === 'pachi.1003l@gmail.com' && user.role !== 'admin') {
-        user.role = 'admin';
-      }
-
-      const session = {token, user};
-      try {
-        window.localStorage.setItem('escritosia_sesion', JSON.stringify(session));
-        window.localStorage.setItem('escritosia_session', JSON.stringify(session));
-      } catch {
-        // Ignore storage errors
-      }
-
-      onAuthenticated(session);
+      persistAndCompleteSession(session);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Error de autenticación.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleGoogleButtonClick = async () => {
+    setErrorMsg(null);
+    if (mode === 'register' && (!termsAccepted || !privacyAccepted)) {
+      setErrorMsg(
+        'Debes aceptar expresamente los Términos y condiciones y la Política de privacidad antes de registrarte con Google.'
+      );
+      return;
+    }
+
+    if (!GOOGLE_CLIENT_ID && !isGoogleClientConfigured()) {
+      setGooglePreviewEmail(email.trim());
+      setGooglePreviewName(authorName.trim());
+      setGooglePreviewError(null);
+      setShowGooglePreviewModal(true);
+      return;
+    }
+
+    setGoogleLoading(true);
+    try {
+      const credential = await obtainGoogleCredentialFromGIS(GOOGLE_CLIENT_ID);
+      const session = await authenticateWithGoogle({
+        credential,
+        ageBracket: mode === 'register' ? ageBracket : 'adult',
+      });
+      persistAndCompleteSession(session);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo completar el inicio de sesión con Google.'
+      );
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  const handleGooglePreviewSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGooglePreviewError(null);
+    const cleanedEmail = googlePreviewEmail.trim().toLowerCase();
+    if (!cleanedEmail || !cleanedEmail.includes('@')) {
+      setGooglePreviewError('Ingresa un correo electrónico válido de Google.');
+      return;
+    }
+
+    setGoogleLoading(true);
+    try {
+      const session = await authenticateWithGoogle({
+        credential: {
+          email: cleanedEmail,
+          authorName: googlePreviewName.trim() || cleanedEmail.split('@')[0] || 'Escritor/a',
+          googleId: `google-local-${cleanedEmail}`,
+        },
+        ageBracket: mode === 'register' ? ageBracket : 'adult',
+      });
+      setShowGooglePreviewModal(false);
+      persistAndCompleteSession(session);
+    } catch (err) {
+      setGooglePreviewError(
+        err instanceof Error ? err.message : 'No se pudo continuar con Google.'
+      );
+    } finally {
+      setGoogleLoading(false);
     }
   };
 
@@ -292,6 +229,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           </span>
         </div>
         <div className="flex items-center gap-2.5">
+          <PWAInstallButton variant="header" />
           <button
             type="button"
             onClick={() => setLegalModalDoc({section: 'legal', docId: 'terms'})}
@@ -480,8 +418,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                           setShowForgotPassword(true);
                           setRecoveryStep('email');
                           setRecoveryEmail(email);
+                          setInputCode('');
+                          setRecoveryNewPass('');
+                          setRecoveryConfirmPass('');
                           setRecoveryError(null);
                           setRecoveryMsg(null);
+                          setRecoveryPreviewCode(null);
                         }}
                         className="text-xs text-[#1E40AF] dark:text-blue-400 hover:underline font-medium"
                       >
@@ -579,7 +521,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || googleLoading}
                 className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium text-white bg-[#18181B] dark:bg-[#F4F3EE] dark:text-[#18181B] rounded-lg hover:opacity-90 disabled:opacity-50 transition"
               >
                 <Lock className="w-3.5 h-3.5" />
@@ -592,12 +534,22 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 </span>
               </button>
 
+              <div className="relative flex items-center py-1">
+                <div className="flex-grow border-t border-[#D6C8AF] dark:border-zinc-800" />
+                <span className="mx-3 text-[11px] text-zinc-500 dark:text-zinc-400">o</span>
+                <div className="flex-grow border-t border-[#D6C8AF] dark:border-zinc-800" />
+              </div>
+
               <button
                 type="button"
-                onClick={handleLoginAsCreator}
-                className="w-full inline-flex items-center justify-center gap-2 px-5 py-2 text-xs font-medium text-[#18181B] dark:text-zinc-100 bg-[#E8DCC6] dark:bg-zinc-800 rounded-lg hover:opacity-90 transition"
+                disabled={submitting || googleLoading}
+                onClick={() => void handleGoogleButtonClick()}
+                className="w-full inline-flex items-center justify-center gap-2.5 px-5 py-2.5 text-xs font-medium text-[#18181B] dark:text-zinc-100 bg-[#F2E9D8] dark:bg-zinc-950 border border-[#C9B99C] dark:border-zinc-700 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800 disabled:opacity-50 transition"
               >
-                <span>Entrar como Creador y Administrador (pachi.1003l@gmail.com)</span>
+                <GoogleLogoIcon className="w-4 h-4 shrink-0" />
+                <span>
+                  {googleLoading ? 'Conectando con Google...' : 'Continuar con Google'}
+                </span>
               </button>
             </form>
 
@@ -626,15 +578,93 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         />
       )}
 
+      {showGooglePreviewModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-[#FAF4E8] dark:bg-zinc-900 border border-[#D6C8AF] dark:border-zinc-800 p-6 shadow-2xl text-[#18181B] dark:text-zinc-100 space-y-4">
+            <div className="flex items-center justify-between border-b border-[#D6C8AF] dark:border-zinc-800 pb-3">
+              <div className="flex items-center gap-2">
+                <GoogleLogoIcon className="w-4 h-4" />
+                <h3 className="font-editorial text-xl font-semibold">Continuar con Google</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowGooglePreviewModal(false)}
+                className="text-zinc-500 hover:text-[#18181B] dark:hover:text-zinc-200"
+              >
+                ✕
+              </button>
+            </div>
+
+            <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+              Ingresa el correo de tu cuenta de Google para acceder o unificar tu perfil existente en ESCRITOSIA sin perder tus escritos privados.
+            </p>
+
+            <form onSubmit={(e) => void handleGooglePreviewSubmit(e)} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                  Correo de Google
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={googlePreviewEmail}
+                  onChange={(e) => setGooglePreviewEmail(e.target.value)}
+                  placeholder="tu.nombre@gmail.com"
+                  className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                  Nombre visible (si es tu primer ingreso)
+                </label>
+                <input
+                  type="text"
+                  value={googlePreviewName}
+                  onChange={(e) => setGooglePreviewName(e.target.value)}
+                  placeholder="Tu nombre literario"
+                  className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
+                />
+              </div>
+
+              {googlePreviewError && (
+                <p className="text-xs text-rose-700 dark:text-rose-400 font-medium">
+                  {googlePreviewError}
+                </p>
+              )}
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowGooglePreviewModal(false)}
+                  className="flex-1 py-2 px-3 rounded-lg border border-[#C9B99C] dark:border-zinc-700 text-xs font-medium hover:bg-[#E8DCC6] dark:hover:bg-zinc-800"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={googleLoading}
+                  className="flex-1 py-2 px-3 rounded-lg bg-[#18181B] dark:bg-[#F4F3EE] dark:text-[#18181B] text-white text-xs font-medium hover:opacity-90 disabled:opacity-50"
+                >
+                  {googleLoading ? 'Conectando...' : 'Continuar con Google'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {showForgotPassword && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-[#F7F2E8] border border-[#B49A78]/40 p-6 shadow-2xl text-[#302A26] space-y-4">
-            <div className="flex items-center justify-between border-b border-[#B49A78]/30 pb-3">
-              <h3 className="font-editorial text-xl font-semibold">ESCRITOSIA · Recuperación de contraseña</h3>
+          <div className="w-full max-w-md rounded-2xl bg-[#FAF4E8] dark:bg-zinc-900 border border-[#D6C8AF] dark:border-zinc-800 p-6 shadow-2xl text-[#18181B] dark:text-zinc-100 space-y-4">
+            <div className="flex items-center justify-between border-b border-[#D6C8AF] dark:border-zinc-800 pb-3">
+              <h3 className="font-editorial text-xl font-semibold">
+                ESCRITOSIA · Recuperación de contraseña
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowForgotPassword(false)}
-                className="text-zinc-500 hover:text-zinc-900"
+                className="text-zinc-500 hover:text-[#18181B] dark:hover:text-zinc-200"
               >
                 ✕
               </button>
@@ -642,76 +672,116 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
             {recoveryStep === 'email' && (
               <form
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
                   setRecoveryError(null);
                   const emailTrim = recoveryEmail.trim().toLowerCase();
-                  if (!emailTrim) {
-                    setRecoveryError('Ingresa tu correo electrónico.');
+                  if (!emailTrim || !emailTrim.includes('@')) {
+                    setRecoveryError('Ingresa un correo electrónico válido.');
                     return;
                   }
-                  const code = Math.floor(100000 + Math.random() * 900000).toString();
-                  setGeneratedCode(code);
-                  setCodeExpiresAt(Date.now() + 10 * 60 * 1000);
-                  setRecoveryStep('code');
-                  setRecoveryMsg(`Código de verificación de 6 dígitos enviado a ${emailTrim}. (Simulación correo ESCRITOSIA: tu código es ${code})`);
+                  setRecoverySubmitting(true);
+                  try {
+                    const result = await requestPasswordReset(emailTrim);
+                    setRecoveryMsg(result.message);
+                    setRecoveryPreviewCode(result.previewCode ?? null);
+                    setRecoveryStep('code');
+                  } catch (err) {
+                    setRecoveryError(
+                      err instanceof Error
+                        ? err.message
+                        : 'No se pudo enviar el código de verificación.'
+                    );
+                  } finally {
+                    setRecoverySubmitting(false);
+                  }
                 }}
                 className="space-y-3"
               >
-                <p className="text-xs text-zinc-600 leading-relaxed">
-                  Introduce el correo electrónico asociado a tu cuenta de ESCRITOSIA. Te enviaremos un código de verificación de 6 dígitos válido por 10 minutos.
+                <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                  Introduce el correo electrónico asociado a tu cuenta de ESCRITOSIA. Te enviaremos un código de verificación para restablecer tu contraseña.
                 </p>
                 <div>
-                  <label className="block text-xs font-medium text-zinc-700 mb-1">Correo electrónico</label>
+                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                    Correo electrónico
+                  </label>
                   <input
                     type="email"
                     required
                     value={recoveryEmail}
                     onChange={(e) => setRecoveryEmail(e.target.value)}
                     placeholder="autor@ejemplo.com"
-                    className="w-full rounded-lg border border-[#B49A78]/50 bg-[#E9DFCC] px-3 py-2 text-sm text-[#302A26] focus:outline-none focus:ring-2 focus:ring-[#594536]"
+                    className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
                   />
                 </div>
-                {recoveryError && <p className="text-xs text-rose-700 font-medium">{recoveryError}</p>}
+                {recoveryError && (
+                  <p className="text-xs text-rose-700 dark:text-rose-400 font-medium">
+                    {recoveryError}
+                  </p>
+                )}
                 <button
                   type="submit"
-                  className="w-full py-2 px-4 rounded-lg bg-[#594536] text-[#F7F2E8] text-xs font-medium hover:opacity-95 transition"
+                  disabled={recoverySubmitting}
+                  className="w-full py-2.5 px-4 rounded-lg bg-[#18181B] dark:bg-[#F4F3EE] dark:text-[#18181B] text-white text-xs font-medium hover:opacity-90 disabled:opacity-50 transition"
                 >
-                  Enviar código de verificación
+                  {recoverySubmitting ? 'Enviando solicitud...' : 'Enviar código de verificación'}
                 </button>
               </form>
             )}
 
             {recoveryStep === 'code' && (
               <form
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
                   setRecoveryError(null);
-                  if (Date.now() > codeExpiresAt) {
-                    setRecoveryError('El código ha expirado. Solicita uno nuevo.');
+                  if (inputCode.trim().length < 6) {
+                    setRecoveryError('Ingresa el código de 6 dígitos.');
                     return;
                   }
-                  if (inputCode.trim() !== generatedCode) {
-                    setRecoveryError('El código ingresado es incorrecto.');
+                  if (recoveryNewPass.length < 8) {
+                    setRecoveryError('La nueva contraseña debe tener al menos 8 caracteres.');
                     return;
                   }
-                  setRecoveryStep('new-password');
-                  setRecoveryMsg(null);
+                  if (recoveryNewPass !== recoveryConfirmPass) {
+                    setRecoveryError('Las contraseñas no coinciden.');
+                    return;
+                  }
+                  setRecoverySubmitting(true);
+                  try {
+                    const res = await confirmPasswordReset({
+                      email: recoveryEmail.trim().toLowerCase(),
+                      code: inputCode.trim(),
+                      newPassword: recoveryNewPass,
+                    });
+                    setRecoveryMsg(res.message);
+                    setRecoveryStep('success');
+                  } catch (err) {
+                    setRecoveryError(
+                      err instanceof Error ? err.message : 'No se pudo restablecer la contraseña.'
+                    );
+                  } finally {
+                    setRecoverySubmitting(false);
+                  }
                 }}
                 className="space-y-3"
               >
                 {recoveryMsg && (
-                  <div className="rounded-lg bg-[#E9DFCC] border border-[#B49A78]/50 p-3 text-xs text-[#302A26] space-y-1">
-                    <p className="font-semibold">ESCRITOSIA — Seguridad y Cuentas</p>
-                    <p>{recoveryMsg}</p>
-                    <p className="text-[10px] text-zinc-500">Este código vence en 10 minutos. No lo compartas con nadie.</p>
+                  <div className="rounded-lg bg-[#F2E9D8] dark:bg-zinc-950 border border-[#C9B99C] dark:border-zinc-700 p-3 text-xs space-y-1">
+                    <p className="font-semibold text-[#18181B] dark:text-zinc-100">
+                      ESCRITOSIA — Verificación de cuenta
+                    </p>
+                    <p className="text-zinc-600 dark:text-zinc-300">{recoveryMsg}</p>
+                    {recoveryPreviewCode && (
+                      <p className="font-mono text-sm font-semibold text-[#1E40AF] dark:text-blue-400 pt-1">
+                        Código local de verificación: {recoveryPreviewCode}
+                      </p>
+                    )}
                   </div>
                 )}
-                <p className="text-xs text-zinc-600 leading-relaxed">
-                  Introduce el código de 6 dígitos recibido en tu correo.
-                </p>
                 <div>
-                  <label className="block text-xs font-medium text-zinc-700 mb-1">Código de verificación</label>
+                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                    Código de verificación (6 dígitos)
+                  </label>
                   <input
                     type="text"
                     required
@@ -719,65 +789,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     value={inputCode}
                     onChange={(e) => setInputCode(e.target.value)}
                     placeholder="123456"
-                    className="w-full rounded-lg border border-[#B49A78]/50 bg-[#E9DFCC] px-3 py-2 text-center tracking-widest font-mono text-lg text-[#302A26] focus:outline-none focus:ring-2 focus:ring-[#594536]"
+                    className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-center tracking-widest font-mono text-lg text-[#18181B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
                   />
                 </div>
-                {recoveryError && <p className="text-xs text-rose-700 font-medium">{recoveryError}</p>}
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const code = Math.floor(100000 + Math.random() * 900000).toString();
-                      setGeneratedCode(code);
-                      setCodeExpiresAt(Date.now() + 10 * 60 * 1000);
-                      setRecoveryMsg(`Nuevo código enviado. (Prueba: ${code})`);
-                    }}
-                    className="flex-1 py-2 px-3 rounded-lg border border-[#B49A78] text-xs font-medium text-[#302A26] hover:bg-[#E9DFCC]"
-                  >
-                    Reenviar código
-                  </button>
-                  <button
-                    type="submit"
-                    className="flex-1 py-2 px-3 rounded-lg bg-[#594536] text-[#F7F2E8] text-xs font-medium hover:opacity-95 transition"
-                  >
-                    Verificar código
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {recoveryStep === 'new-password' && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  setRecoveryError(null);
-                  if (recoveryNewPass.length < 8) {
-                    setRecoveryError('La contraseña debe tener al menos 8 caracteres.');
-                    return;
-                  }
-                  if (recoveryNewPass !== recoveryConfirmPass) {
-                    setRecoveryError('Las contraseñas no coinciden.');
-                    return;
-                  }
-                  const localUsersKey = 'escritosia_local_users';
-                  const rawUsers = window.localStorage.getItem(localUsersKey);
-                  try {
-                    let users = rawUsers ? JSON.parse(rawUsers) : [];
-                    const found = users.find((u: any) => u.email.toLowerCase() === recoveryEmail.trim().toLowerCase());
-                    if (found) {
-                      found.password = recoveryNewPass;
-                      window.localStorage.setItem(localUsersKey, JSON.stringify(users));
-                    }
-                  } catch {}
-                  setRecoveryStep('success');
-                }}
-                className="space-y-3"
-              >
-                <p className="text-xs text-zinc-600 leading-relaxed">
-                  Establece tu nueva contraseña de acceso seguro.
-                </p>
                 <div>
-                  <label className="block text-xs font-medium text-zinc-700 mb-1">Nueva contraseña (mínimo 8 caracteres)</label>
+                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                    Nueva contraseña (mínimo 8 caracteres)
+                  </label>
                   <input
                     type="password"
                     required
@@ -785,11 +803,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     value={recoveryNewPass}
                     onChange={(e) => setRecoveryNewPass(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full rounded-lg border border-[#B49A78]/50 bg-[#E9DFCC] px-3 py-2 text-sm text-[#302A26] focus:outline-none focus:ring-2 focus:ring-[#594536]"
+                    className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-zinc-700 mb-1">Confirmar nueva contraseña</label>
+                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                    Confirmar nueva contraseña
+                  </label>
                   <input
                     type="password"
                     required
@@ -797,38 +817,69 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     value={recoveryConfirmPass}
                     onChange={(e) => setRecoveryConfirmPass(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full rounded-lg border border-[#B49A78]/50 bg-[#E9DFCC] px-3 py-2 text-sm text-[#302A26] focus:outline-none focus:ring-2 focus:ring-[#594536]"
+                    className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
                   />
                 </div>
-                {recoveryError && <p className="text-xs text-rose-700 font-medium">{recoveryError}</p>}
-                <button
-                  type="submit"
-                  className="w-full py-2 px-4 rounded-lg bg-[#594536] text-[#F7F2E8] text-xs font-medium hover:opacity-95 transition"
-                >
-                  Actualizar contraseña
-                </button>
+                {recoveryError && (
+                  <p className="text-xs text-rose-700 dark:text-rose-400 font-medium">
+                    {recoveryError}
+                  </p>
+                )}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={recoverySubmitting}
+                    onClick={async () => {
+                      setRecoveryError(null);
+                      setRecoverySubmitting(true);
+                      try {
+                        const result = await requestPasswordReset(recoveryEmail.trim().toLowerCase());
+                        setRecoveryMsg(result.message);
+                        setRecoveryPreviewCode(result.previewCode ?? null);
+                      } catch (err) {
+                        setRecoveryError(
+                          err instanceof Error ? err.message : 'No se pudo reenviar el código.'
+                        );
+                      } finally {
+                        setRecoverySubmitting(false);
+                      }
+                    }}
+                    className="flex-1 py-2 px-3 rounded-lg border border-[#C9B99C] dark:border-zinc-700 text-xs font-medium hover:bg-[#E8DCC6] dark:hover:bg-zinc-800"
+                  >
+                    Reenviar código
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={recoverySubmitting}
+                    className="flex-1 py-2 px-3 rounded-lg bg-[#18181B] dark:bg-[#F4F3EE] dark:text-[#18181B] text-white text-xs font-medium hover:opacity-90 disabled:opacity-50 transition"
+                  >
+                    {recoverySubmitting ? 'Guardando...' : 'Actualizar contraseña'}
+                  </button>
+                </div>
               </form>
             )}
 
             {recoveryStep === 'success' && (
               <div className="space-y-4 text-center py-2">
-                <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center mx-auto font-bold text-lg">
+                <div className="w-12 h-12 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 flex items-center justify-center mx-auto font-bold text-lg">
                   ✓
                 </div>
-                <h4 className="font-editorial text-lg font-semibold text-[#302A26]">
+                <h4 className="font-editorial text-lg font-semibold">
                   ¡Contraseña restablecida con éxito!
                 </h4>
-                <p className="text-xs text-zinc-600 leading-relaxed">
-                  Ya puedes iniciar sesión en tu taller privado de ESCRITOSIA utilizando tu nueva contraseña.
+                <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                  {recoveryMsg ||
+                    'Ya puedes iniciar sesión en tu taller privado de ESCRITOSIA utilizando tu nueva contraseña.'}
                 </p>
                 <button
                   type="button"
                   onClick={() => {
                     setShowForgotPassword(false);
                     setRecoveryStep('email');
+                    setMode('login');
                     setEmail(recoveryEmail);
                   }}
-                  className="w-full py-2 px-4 rounded-lg bg-[#594536] text-[#F7F2E8] text-xs font-medium hover:opacity-95 transition"
+                  className="w-full py-2.5 px-4 rounded-lg bg-[#18181B] dark:bg-[#F4F3EE] dark:text-[#18181B] text-white text-xs font-medium hover:opacity-90 transition"
                 >
                   Volver al inicio de sesión
                 </button>

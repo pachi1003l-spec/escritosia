@@ -51,7 +51,17 @@ export interface StoredUser {
   followingUserIds: string[];
   savedPostIds: string[];
   pushSubscriptions: StoredPushSubscription[];
+  googleId?: string | null;
+  googleEmail?: string | null;
+  hasPassword?: boolean;
   createdAt: string;
+}
+
+export interface PasswordResetRecord {
+  email: string;
+  codeHash: string;
+  expiresAt: string;
+  requestedAt: string;
 }
 
 export interface UserWorkspace {
@@ -73,6 +83,23 @@ export interface StoredCommunityPost extends Omit<CommunityPost, 'likedByMe' | '
   viewedByKeys: string[];
 }
 
+export interface StoredAdminServerCode {
+  id: string;
+  label: string;
+  codeHash: string;
+  codePreview: string;
+  singleUse: boolean;
+  expiresAt: string | null;
+  createdAt: string;
+  createdByUserId: string;
+  createdByName: string;
+  usedCount: number;
+  usedAt?: string | null;
+  usedByUserId?: string | null;
+  usedByEmail?: string | null;
+  revokedAt?: string | null;
+}
+
 export interface ServerDatabase {
   users: StoredUser[];
   workspaces: Record<string, UserWorkspace>;
@@ -85,10 +112,29 @@ export interface ServerDatabase {
   legalDocuments: LegalDocumentRecord[];
   privacyRequests: PrivacyArCoRequest[];
   auditLogs: AdminAuditEntry[];
+  passwordResets?: PasswordResetRecord[];
+  adminCodes?: StoredAdminServerCode[];
   securityConfig: {
     adminClaimed: boolean;
-    adminPasscodeHash?: string;
   };
+}
+
+export function getFounderEmail(): string {
+  const configured =
+    process.env.FOUNDER_EMAIL ?? process.env.VITE_FOUNDER_EMAIL ?? 'pachi.1003l@gmail.com';
+  return configured.trim().toLowerCase() || 'pachi.1003l@gmail.com';
+}
+
+export function isFounderEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return email.trim().toLowerCase() === getFounderEmail();
+}
+
+export function isFounderUser(
+  user?: Pick<StoredUser, 'email' | 'googleEmail'> | null
+): boolean {
+  if (!user) return false;
+  return isFounderEmail(user.email) || isFounderEmail(user.googleEmail);
 }
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -151,12 +197,13 @@ export function normalizeUserRecord(u: Partial<StoredUser> & {id: string; email:
     suspensionReason = null;
   }
 
+  const founderMatch = isFounderEmail(u.email) || isFounderEmail(u.googleEmail);
   return {
     id: u.id,
     authorName: u.authorName,
     email: u.email,
     passwordHash: u.passwordHash,
-    role: u.role === 'admin' || u.role === 'moderator' ? u.role : 'user',
+    role: founderMatch ? 'admin' : u.role === 'admin' || u.role === 'moderator' ? u.role : 'user',
     ageBracket,
     isMinor,
     bio: typeof u.bio === 'string' ? u.bio : '',
@@ -171,6 +218,9 @@ export function normalizeUserRecord(u: Partial<StoredUser> & {id: string; email:
     followingUserIds: Array.isArray(u.followingUserIds) ? u.followingUserIds : [],
     savedPostIds: Array.isArray(u.savedPostIds) ? u.savedPostIds : [],
     pushSubscriptions: Array.isArray(u.pushSubscriptions) ? u.pushSubscriptions : [],
+    googleId: typeof u.googleId === 'string' && u.googleId ? u.googleId : null,
+    googleEmail: typeof u.googleEmail === 'string' && u.googleEmail ? u.googleEmail : null,
+    hasPassword: typeof u.hasPassword === 'boolean' ? u.hasPassword : Boolean(u.passwordHash),
     createdAt: u.createdAt,
   };
 }
@@ -322,6 +372,8 @@ function emptyDb(): ServerDatabase {
     legalDocuments: createInitialLegalDocuments(),
     privacyRequests: [],
     auditLogs: [],
+    passwordResets: [],
+    adminCodes: [],
     securityConfig: {
       adminClaimed: false,
     },
@@ -361,8 +413,12 @@ export function loadDb(): ServerDatabase {
           : createInitialLegalDocuments(),
       privacyRequests: Array.isArray(parsed.privacyRequests) ? parsed.privacyRequests : [],
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
-      securityConfig: parsed.securityConfig ?? {
-        adminClaimed: parsed.users.some((u) => u.role === 'admin'),
+      passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
+      adminCodes: Array.isArray(parsed.adminCodes) ? parsed.adminCodes : [],
+      securityConfig: {
+        adminClaimed:
+          Boolean(parsed.securityConfig?.adminClaimed) ||
+          parsed.users.some((u) => u.role === 'admin' || isFounderUser(u)),
       },
     };
     return db;
@@ -409,11 +465,13 @@ export function toPublicAuthUser(db: ServerDatabase, user: StoredUser): AuthUser
     (n) => n.userId === user.id && !n.read
   ).length;
 
+  const isFounder = isFounderUser(user);
   return {
     id: user.id,
     authorName: user.authorName,
     email: user.email,
-    role: user.role,
+    role: isFounder ? 'admin' : user.role,
+    isFounder,
     ageBracket: user.ageBracket,
     isMinor: user.isMinor,
     accountStatus: user.accountStatus,
@@ -425,6 +483,9 @@ export function toPublicAuthUser(db: ServerDatabase, user: StoredUser): AuthUser
     acceptedPolicies: user.acceptedPolicies,
     pendingPolicyUpdates,
     unreadNotificationsCount,
+    googleLinked: Boolean(user.googleEmail || user.googleId),
+    googleEmail: user.googleEmail ?? null,
+    hasPassword: typeof user.hasPassword === 'boolean' ? user.hasPassword : Boolean(user.passwordHash),
   };
 }
 
@@ -462,12 +523,13 @@ export function registerUser(params: {
     }));
 
   const userId = `usr-${crypto.randomUUID().slice(0, 12)}`;
+  const isFounder = isFounderEmail(normalizedEmail);
   const newUser: StoredUser = {
     id: userId,
     authorName: cleanedName,
     email: normalizedEmail,
     passwordHash: hashPassword(params.password),
-    role: 'user',
+    role: isFounder ? 'admin' : 'user',
     ageBracket,
     isMinor,
     bio: '',
@@ -482,6 +544,9 @@ export function registerUser(params: {
     followingUserIds: [],
     savedPostIds: [],
     pushSubscriptions: [],
+    googleId: null,
+    googleEmail: null,
+    hasPassword: true,
     createdAt: now,
   };
 
@@ -503,13 +568,261 @@ export function authenticateUser(params: {
   const db = loadDb();
   const normalizedEmail = params.email.trim().toLowerCase();
   const idx = db.users.findIndex((u) => u.email === normalizedEmail);
-  if (idx === -1 || !verifyPassword(params.password, db.users[idx].passwordHash)) {
+  if (idx === -1) {
     throw new Error('Correo electrónico o contraseña incorrectos.');
   }
-  const user = normalizeUserRecord(db.users[idx]);
+  const found = db.users[idx];
+  if (!found.passwordHash || found.hasPassword === false) {
+    throw new Error(
+      'Esta cuenta fue creada con Google y aún no tiene contraseña configurada. Inicia sesión con Google o usa «¿Olvidaste tu contraseña?».'
+    );
+  }
+  if (!verifyPassword(params.password, found.passwordHash)) {
+    throw new Error('Correo electrónico o contraseña incorrectos.');
+  }
+  const user = normalizeUserRecord(found);
   db.users[idx] = user;
   saveDb(db);
   return toPublicAuthUser(db, user);
+}
+
+function hashResetCode(email: string, code: string): string {
+  return crypto.createHash('sha256').update(`${email.toLowerCase()}:${code}`).digest('hex');
+}
+
+export function createPasswordResetRequest(email: string): {
+  userFound: boolean;
+  code: string | null;
+  authorName: string | null;
+} {
+  const db = loadDb();
+  const normalizedEmail = email.trim().toLowerCase();
+  const user = db.users.find((u) => u.email === normalizedEmail);
+  if (!user) {
+    return {userFound: false, code: null, authorName: null};
+  }
+
+  const code = String(crypto.randomInt(100000, 1000000));
+  const now = Date.now();
+  const expiresAt = new Date(now + 15 * 60 * 1000).toISOString();
+  const list = Array.isArray(db.passwordResets) ? db.passwordResets : [];
+  db.passwordResets = [
+    ...list.filter((r) => r.email !== normalizedEmail && r.expiresAt > new Date(now).toISOString()),
+    {
+      email: normalizedEmail,
+      codeHash: hashResetCode(normalizedEmail, code),
+      expiresAt,
+      requestedAt: new Date(now).toISOString(),
+    },
+  ];
+  saveDb(db);
+
+  return {userFound: true, code, authorName: user.authorName};
+}
+
+export function confirmPasswordReset(params: {
+  email: string;
+  code: string;
+  newPassword: string;
+}): AuthUser {
+  const db = loadDb();
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const cleanedCode = params.code.trim();
+  const nowIso = new Date().toISOString();
+  const resets = Array.isArray(db.passwordResets) ? db.passwordResets : [];
+  const expectedHash = hashResetCode(normalizedEmail, cleanedCode);
+
+  const matchIdx = resets.findIndex(
+    (r) => r.email === normalizedEmail && r.codeHash === expectedHash && r.expiresAt > nowIso
+  );
+  if (matchIdx === -1) {
+    throw new Error('El código de verificación es incorrecto o ya expiró.');
+  }
+
+  const userIdx = db.users.findIndex((u) => u.email === normalizedEmail);
+  if (userIdx === -1) {
+    throw new Error('No encontramos una cuenta asociada a ese correo.');
+  }
+
+  db.users[userIdx] = normalizeUserRecord({
+    ...db.users[userIdx],
+    passwordHash: hashPassword(params.newPassword),
+    hasPassword: true,
+  });
+  db.passwordResets = resets.filter((r) => r.email !== normalizedEmail);
+  saveDb(db);
+  return toPublicAuthUser(db, db.users[userIdx]);
+}
+
+export function authenticateWithGoogleAccount(params: {
+  email: string;
+  authorName?: string;
+  googleId: string;
+  ageBracket?: AgeBracket;
+}): {user: AuthUser; isNewUser: boolean} {
+  const db = loadDb();
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const cleanedGoogleId = params.googleId.trim();
+  if (!normalizedEmail || !cleanedGoogleId) {
+    throw new Error('No se recibieron los datos verificados de la cuenta de Google.');
+  }
+
+  // Match by googleId first, then by existing account email so drafts, profile & roles stay unified
+  const byGoogleIdx = db.users.findIndex((u) => u.googleId === cleanedGoogleId);
+  const byEmailIdx = db.users.findIndex((u) => u.email === normalizedEmail);
+
+  if (byGoogleIdx !== -1 && byEmailIdx !== -1 && byGoogleIdx !== byEmailIdx) {
+    throw new Error(
+      'Esta cuenta de Google ya está vinculada a otro usuario registrado en ESCRITOSIA.'
+    );
+  }
+
+  const existingIdx = byGoogleIdx !== -1 ? byGoogleIdx : byEmailIdx;
+  if (existingIdx !== -1) {
+    const existing = normalizeUserRecord(db.users[existingIdx]);
+    const updated: StoredUser = normalizeUserRecord({
+      ...existing,
+      googleId: cleanedGoogleId,
+      googleEmail: normalizedEmail,
+    });
+    db.users[existingIdx] = updated;
+    requireUserWorkspace(db, updated.id);
+    saveDb(db);
+    return {user: toPublicAuthUser(db, updated), isNewUser: false};
+  }
+
+  const ageBracket: AgeBracket =
+    params.ageBracket === 'teen-16-17' ||
+    params.ageBracket === 'minor-13-15' ||
+    params.ageBracket === 'under-13'
+      ? params.ageBracket
+      : 'adult';
+  const isMinor = ageBracket !== 'adult';
+  const now = new Date().toISOString();
+  const fallbackName = normalizedEmail.split('@')[0] || 'Escritor/a';
+  const cleanedName =
+    params.authorName && params.authorName.trim().length >= 2
+      ? params.authorName.trim()
+      : fallbackName;
+
+  const acceptedPolicies: PolicyConsentRecord[] = db.legalDocuments
+    .filter((doc) => doc.id === 'terms' || doc.id === 'privacy')
+    .map((doc) => ({
+      docId: doc.id,
+      version: doc.version,
+      acceptedAt: now,
+    }));
+
+  const userId = `usr-${crypto.randomUUID().slice(0, 12)}`;
+  const isFounder = isFounderEmail(normalizedEmail);
+  const newUser: StoredUser = {
+    id: userId,
+    authorName: cleanedName,
+    email: normalizedEmail,
+    passwordHash: '',
+    role: isFounder ? 'admin' : 'user',
+    ageBracket,
+    isMinor,
+    bio: '',
+    accountStatus: 'active',
+    suspendedUntil: null,
+    suspensionReason: null,
+    privacySettings: defaultPrivacySettings(isMinor),
+    notificationPreferences: defaultNotificationPreferences(),
+    acceptedPolicies,
+    blockedUserIds: [],
+    mutedUserIds: [],
+    followingUserIds: [],
+    savedPostIds: [],
+    pushSubscriptions: [],
+    googleId: cleanedGoogleId,
+    googleEmail: normalizedEmail,
+    hasPassword: false,
+    createdAt: now,
+  };
+
+  db.users.push(newUser);
+  db.workspaces[userId] = createEmptyPrivateWorkspace({
+    id: userId,
+    authorName: cleanedName,
+    email: normalizedEmail,
+  });
+  saveDb(db);
+  return {user: toPublicAuthUser(db, newUser), isNewUser: true};
+}
+
+export function linkGoogleToUser(
+  userId: string,
+  params: {googleId: string; googleEmail: string}
+): AuthUser {
+  const db = loadDb();
+  const normalizedGoogleEmail = params.googleEmail.trim().toLowerCase();
+  const cleanedGoogleId = params.googleId.trim();
+  const userIdx = db.users.findIndex((u) => u.id === userId);
+  if (userIdx === -1) {
+    throw new Error('Cuenta no encontrada o eliminada.');
+  }
+
+  const conflict = db.users.find(
+    (u) =>
+      u.id !== userId &&
+      ((cleanedGoogleId && u.googleId === cleanedGoogleId) ||
+        (normalizedGoogleEmail && u.googleEmail?.toLowerCase() === normalizedGoogleEmail) ||
+        (normalizedGoogleEmail && u.email === normalizedGoogleEmail))
+  );
+  if (conflict) {
+    throw new Error(
+      'Esta cuenta de Google ya pertenece o está vinculada a otro usuario de ESCRITOSIA.'
+    );
+  }
+
+  const updated = normalizeUserRecord({
+    ...db.users[userIdx],
+    googleId: cleanedGoogleId,
+    googleEmail: normalizedGoogleEmail,
+  });
+  db.users[userIdx] = updated;
+  saveDb(db);
+  return toPublicAuthUser(db, updated);
+}
+
+export function unlinkGoogleFromUser(userId: string): AuthUser {
+  const db = loadDb();
+  const userIdx = db.users.findIndex((u) => u.id === userId);
+  if (userIdx === -1) {
+    throw new Error('Cuenta no encontrada o eliminada.');
+  }
+  const current = normalizeUserRecord(db.users[userIdx]);
+  if (!current.hasPassword || !current.passwordHash) {
+    throw new Error(
+      'No puedes desvincular Google porque esta cuenta no tiene contraseña propia configurada. Crea una contraseña primero para no perder tu acceso.'
+    );
+  }
+
+  const updated = normalizeUserRecord({
+    ...current,
+    googleId: null,
+    googleEmail: null,
+  });
+  db.users[userIdx] = updated;
+  saveDb(db);
+  return toPublicAuthUser(db, updated);
+}
+
+export function setUserAccountPassword(userId: string, newPassword: string): AuthUser {
+  const db = loadDb();
+  const userIdx = db.users.findIndex((u) => u.id === userId);
+  if (userIdx === -1) {
+    throw new Error('Cuenta no encontrada o eliminada.');
+  }
+  const updated = normalizeUserRecord({
+    ...db.users[userIdx],
+    passwordHash: hashPassword(newPassword),
+    hasPassword: true,
+  });
+  db.users[userIdx] = updated;
+  saveDb(db);
+  return toPublicAuthUser(db, updated);
 }
 
 export function getAuthUserById(userId: string): AuthUser | null {

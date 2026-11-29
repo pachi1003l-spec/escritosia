@@ -9,6 +9,7 @@ import {ConflictResolverModal} from './components/ConflictResolverModal';
 import {EditorWorkspace} from './components/EditorWorkspace';
 import {FoldersView} from './components/FoldersView';
 import {LibraryView} from './components/LibraryView';
+import {PWAInstallButton} from './components/PWAInstallButton';
 import {QuoteCardModal} from './components/QuoteCardModal';
 import {useOnlineStatus} from './hooks/usePWAInstall';
 import {localDb} from './services/localDb';
@@ -1184,6 +1185,11 @@ export default function App() {
         </div>
       )}
 
+      <footer className="border-t border-[#D6C8AF] dark:border-zinc-800 px-4 sm:px-8 py-2.5 bg-[#F2E9D8] dark:bg-[#111214] flex flex-wrap items-center justify-between gap-3 text-[11px] text-zinc-600 dark:text-zinc-400 shrink-0">
+        <span>ESCRITOSIA · Un espacio para escribir despacio</span>
+        <PWAInstallButton variant="footer" />
+      </footer>
+
       {/* AI Image Studio Modal */}
       {aiModalContext && (
         <AIImageStudioModal
@@ -1220,6 +1226,7 @@ export default function App() {
           document={quoteModalState.doc}
           images={images}
           initialImage={quoteModalState.initialImage}
+          authorName={account.authorName || authSession.user.authorName}
           onClose={() => setQuoteModalState(null)}
         />
       )}
