@@ -25,7 +25,7 @@ import {
   claimAdminWithServerCode,
   generateFounderAdminCode,
   isFounderEmail,
-  listFounderAdminCodes,
+  listFounderAdminCodesWithScope,
   revokeFounderAdminCode,
 } from '../services/authService';
 import type {
@@ -100,6 +100,7 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
 
   // Founder Server Admin Codes state
   const [adminCodes, setAdminCodes] = useState<AdminServerCodeRecord[]>([]);
+  const [codesStorageScope, setCodesStorageScope] = useState<'server' | 'browser' | null>(null);
   const [loadingCodes, setLoadingCodes] = useState(false);
   const [codeLabel, setCodeLabel] = useState('');
   const [codeSingleUse, setCodeSingleUse] = useState(true);
@@ -162,8 +163,12 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
     setLoadingCodes(true);
     setCodesError(null);
     try {
-      const list = await listFounderAdminCodes({currentUser, authToken});
-      setAdminCodes(list);
+      const {codes, storageScope} = await listFounderAdminCodesWithScope({
+        currentUser,
+        authToken,
+      });
+      setAdminCodes(codes);
+      setCodesStorageScope(storageScope);
     } catch (err) {
       setCodesError(
         err instanceof Error ? err.message : 'No se pudieron cargar los códigos de administrador.'
@@ -227,12 +232,17 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
   const handleClaimAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     setClaimMsg(null);
+    const trimmedCode = claimPasscode.trim();
+    if (!trimmedCode) {
+      setClaimMsg('Ingresa un código de administrador antes de intentar validarlo.');
+      return;
+    }
     setClaimingAdmin(true);
     try {
       const result = await claimAdminWithServerCode({
         currentUser,
         authToken,
-        passcode: claimPasscode,
+        passcode: trimmedCode,
       });
       onUserUpdated(result.user, result.token);
       setClaimPasscode('');
@@ -252,7 +262,7 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
     setCopiedCode(false);
     try {
       const parsedHours = codeExpiresHours === 'none' ? null : Number(codeExpiresHours);
-      const {record, plainCode} = await generateFounderAdminCode({
+      const {record, plainCode, storageScope} = await generateFounderAdminCode({
         currentUser,
         authToken,
         label: codeLabel,
@@ -260,6 +270,7 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
         expiresInHours: parsedHours,
       });
       setNewlyGeneratedCode(plainCode);
+      setCodesStorageScope(storageScope);
       setAdminCodes((prev) => [record, ...prev]);
       setCodeLabel('');
       setActionFeedback('Código único de administrador generado. Cópialo ahora para compartirlo.');
@@ -1299,6 +1310,12 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
                 Genera códigos únicos en el servidor para habilitar nuevos administradores o elevar permisos de forma controlada. Los códigos se almacenan cifrados mediante hash y pueden revocarse en cualquier momento.
               </p>
             </div>
+
+            {codesStorageScope === 'browser' && (
+              <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 p-3.5 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                <strong>Modo estático sin servidor backend conectado:</strong> los códigos generados aquí se guardan únicamente en el almacenamiento local de este navegador. Si intentas canjear el código desde otro teléfono, app instalada o navegador distinto, no aparecerá registrado salvo que ambos usen ESCRITOSIA conectada a su servidor backend.
+              </div>
+            )}
 
             <form onSubmit={(e) => void handleGenerateAdminCode(e)} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
               <div className="md:col-span-2">

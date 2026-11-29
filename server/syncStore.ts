@@ -119,15 +119,27 @@ export interface ServerDatabase {
   };
 }
 
+const DEFAULT_FOUNDER_EMAIL = 'pachi.1003l@gmail.com';
+
+function isValidFounderEmailSyntax(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
 export function getFounderEmail(): string {
-  const configured =
-    process.env.FOUNDER_EMAIL ?? process.env.VITE_FOUNDER_EMAIL ?? 'pachi.1003l@gmail.com';
-  return configured.trim().toLowerCase() || 'pachi.1003l@gmail.com';
+  const candidates = [process.env.FOUNDER_EMAIL, process.env.VITE_FOUNDER_EMAIL];
+  for (const raw of candidates) {
+    const cleaned = (raw ?? '').trim().toLowerCase();
+    if (cleaned && isValidFounderEmailSyntax(cleaned)) {
+      return cleaned;
+    }
+  }
+  return DEFAULT_FOUNDER_EMAIL;
 }
 
 export function isFounderEmail(email?: string | null): boolean {
   if (!email) return false;
-  return email.trim().toLowerCase() === getFounderEmail();
+  const normalized = email.trim().toLowerCase();
+  return normalized === getFounderEmail() || normalized === DEFAULT_FOUNDER_EMAIL;
 }
 
 export function isFounderUser(

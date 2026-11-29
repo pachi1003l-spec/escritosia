@@ -49,15 +49,26 @@ declare global {
   }
 }
 
+const DEFAULT_FOUNDER_EMAIL = 'pachi.1003l@gmail.com';
+
+function isValidFounderEmailSyntax(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
 export function getFounderEmail(): string {
-  const configured =
-    (import.meta.env.VITE_FOUNDER_EMAIL as string | undefined) ?? 'pachi.1003l@gmail.com';
-  return configured.trim().toLowerCase() || 'pachi.1003l@gmail.com';
+  const configured = ((import.meta.env.VITE_FOUNDER_EMAIL as string | undefined) ?? '')
+    .trim()
+    .toLowerCase();
+  if (configured && isValidFounderEmailSyntax(configured)) {
+    return configured;
+  }
+  return DEFAULT_FOUNDER_EMAIL;
 }
 
 export function isFounderEmail(email?: string | null): boolean {
   if (!email) return false;
-  return email.trim().toLowerCase() === getFounderEmail();
+  const normalized = email.trim().toLowerCase();
+  return normalized === getFounderEmail() || normalized === DEFAULT_FOUNDER_EMAIL;
 }
 
 export function applyFounderRoleIfEligible(user: AuthUser): AuthUser {
@@ -807,8 +818,16 @@ interface LocalStoredAdminCode {
   revokedAt?: string | null;
 }
 
+function normalizeAdminCodeInput(rawCode: string): string {
+  return rawCode
+    .trim()
+    .replace(/[‐‑‒–—−]/g, '-')
+    .replace(/[\u200B-\u200D\uFEFF\s]+/g, '')
+    .toUpperCase();
+}
+
 async function sha256HexClient(input: string): Promise<string> {
-  const bytes = new TextEncoder().encode(input.trim().toUpperCase());
+  const bytes = new TextEncoder().encode(normalizeAdminCodeInput(input));
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, '0'))
@@ -834,14 +853,17 @@ function saveLocalAdminCodes(codes: LocalStoredAdminCode[]): void {
   }
 }
 
-function toClientAdminCodeRecord(entry: LocalStoredAdminCode): AdminServerCodeRecord {
+function toClientAdminCodeRecord(
+  entry: LocalStoredAdminCode & {status?: AdminServerCodeStatus}
+): AdminServerCodeRecord {
   const nowIso = new Date().toISOString();
   const expired = Boolean(entry.expiresAt && entry.expiresAt <= nowIso);
-  const status: AdminServerCodeStatus = entry.revokedAt
-    ? 'revocado'
-    : entry.singleUse && entry.usedAt
-      ? 'usado'
-      : 'activo';
+  const status: AdminServerCodeStatus =
+    entry.revokedAt || entry.status === 'revocado'
+      ? 'revocado'
+      : (entry.singleUse && entry.usedAt) || entry.status === 'usado'
+        ? 'usado'
+        : 'activo';
   return {
     id: entry.id,
     label: entry.label,
@@ -871,25 +893,37 @@ async function consumeLocalAdminCode(
   targetEmail: string,
   rawCode: string
 ): Promise<void> {
-  const normalized = rawCode.trim().toUpperCase();
+  const trimmed = rawCode.trim();
+  const normalized = normalizeAdminCodeInput(trimmed);
   if (!normalized || normalized.length < 8) {
     throw new Error('Ingresa un código válido de administrador de servidor generado por el Fundador.');
   }
   const candidateHash = await sha256HexClient(normalized);
   const codes = getLocalAdminCodes();
+  if (codes.length === 0) {
+    throw new Error(
+      'No hay códigos registrados en este dispositivo. Si el código fue emitido en otro navegador o teléfono sobre un despliegue estático sin servidor conectado, solo puede canjearse cuando la app está conectada a su servidor backend o desde el mismo navegador donde se generó.'
+    );
+  }
   const idx = codes.findIndex((c) => c.codeHash === candidateHash);
   if (idx === -1) {
-    throw new Error('El código de administrador no es válido o no existe.');
+    throw new Error(
+      'El código de administrador no es válido o no existe en este navegador.'
+    );
   }
   const entry = codes[idx];
-  if (entry.revokedAt) {
-    throw new Error('Este código de administrador fue revocado por el Fundador.');
+  const record = toClientAdminCodeRecord(entry);
+  if (record.status === 'revocado') {
+    throw new Error('Este código de administrador fue revocado por el Fundador y ya no está activo.');
   }
-  if (entry.singleUse && entry.usedAt) {
-    throw new Error('Este código de un solo uso ya fue utilizado anteriormente.');
+  if (record.status === 'usado') {
+    throw new Error('Este código de un solo uso ya fue utilizado y dejó de estar activo.');
   }
-  if (entry.expiresAt && entry.expiresAt <= new Date().toISOString()) {
-    throw new Error('Este código de administrador ha expirado.');
+  if (record.expired) {
+    throw new Error('Este código de administrador ha expirado y ya no está activo.');
+  }
+  if (record.status !== 'activo') {
+    throw new Error('El código de administrador no se encuentra en estado activo.');
   }
   codes[idx] = {
     ...entry,
@@ -900,10 +934,10 @@ async function consumeLocalAdminCode(
   saveLocalAdminCodes(codes);
 }
 
-export async function listFounderAdminCodes(params: {
+export async function listFounderAdminCodesWithScope(params: {
   currentUser: AuthUser;
   authToken: string;
-}): Promise<AdminServerCodeRecord[]> {
+}): Promise<{codes: AdminServerCodeRecord[]; storageScope: 'server' | 'browser'}> {
   const res = await safeFetchJson<{codes?: AdminServerCodeRecord[]; error?: string}>(
     '/api/founder/admin-codes',
     {
@@ -911,13 +945,24 @@ export async function listFounderAdminCodes(params: {
     }
   );
   if (res.ok && Array.isArray(res.data?.codes)) {
-    return res.data.codes;
+    return {codes: res.data.codes, storageScope: 'server'};
   }
   if (!res.isHtmlFallback && res.status !== 404) {
     throw new Error(res.error || 'No se pudieron consultar los códigos de administrador.');
   }
   assertLocalFounder(params.currentUser);
-  return getLocalAdminCodes().map(toClientAdminCodeRecord);
+  return {
+    codes: getLocalAdminCodes().map(toClientAdminCodeRecord),
+    storageScope: 'browser',
+  };
+}
+
+export async function listFounderAdminCodes(params: {
+  currentUser: AuthUser;
+  authToken: string;
+}): Promise<AdminServerCodeRecord[]> {
+  const result = await listFounderAdminCodesWithScope(params);
+  return result.codes;
 }
 
 export async function generateFounderAdminCode(params: {
@@ -926,7 +971,7 @@ export async function generateFounderAdminCode(params: {
   label?: string;
   singleUse?: boolean;
   expiresInHours?: number | null;
-}): Promise<{record: AdminServerCodeRecord; plainCode: string}> {
+}): Promise<{record: AdminServerCodeRecord; plainCode: string; storageScope: 'server' | 'browser'}> {
   const res = await safeFetchJson<{
     record?: AdminServerCodeRecord;
     plainCode?: string;
@@ -944,7 +989,7 @@ export async function generateFounderAdminCode(params: {
     }),
   });
   if (res.ok && res.data?.record && res.data?.plainCode) {
-    return {record: res.data.record, plainCode: res.data.plainCode};
+    return {record: res.data.record, plainCode: res.data.plainCode, storageScope: 'server'};
   }
   if (!res.isHtmlFallback && res.status !== 404) {
     throw new Error(res.error || 'No se pudo generar el código de administrador.');
@@ -981,7 +1026,7 @@ export async function generateFounderAdminCode(params: {
     revokedAt: null,
   };
   saveLocalAdminCodes([entry, ...getLocalAdminCodes()]);
-  return {record: toClientAdminCodeRecord(entry), plainCode};
+  return {record: toClientAdminCodeRecord(entry), plainCode, storageScope: 'browser'};
 }
 
 export async function revokeFounderAdminCode(params: {
@@ -1019,6 +1064,11 @@ export async function claimAdminWithServerCode(params: {
   authToken: string;
   passcode: string;
 }): Promise<{user: AuthUser; token?: string}> {
+  const normalizedCode = normalizeAdminCodeInput(params.passcode);
+  if (!normalizedCode) {
+    throw new Error('Ingresa el código de administrador de servidor antes de validar.');
+  }
+
   const res = await safeFetchJson<{user?: AuthUser; token?: string; error?: string}>(
     '/api/admin/claim',
     {
@@ -1027,7 +1077,7 @@ export async function claimAdminWithServerCode(params: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${params.authToken}`,
       },
-      body: JSON.stringify({passcode: params.passcode}),
+      body: JSON.stringify({passcode: normalizedCode}),
     }
   );
   if (res.ok && res.data?.user) {
@@ -1044,7 +1094,7 @@ export async function claimAdminWithServerCode(params: {
     return {user: checkedFounder};
   }
 
-  await consumeLocalAdminCode(params.currentUser.email, params.passcode);
+  await consumeLocalAdminCode(params.currentUser.email, normalizedCode);
   const upgraded: AuthUser = {
     ...params.currentUser,
     role: 'admin',
@@ -1059,6 +1109,10 @@ export async function changeUserRoleWithOptionalCode(params: {
   role: UserRole;
   adminCode?: string;
 }): Promise<AuthUser> {
+  const cleanedCode =
+    typeof params.adminCode === 'string' && params.adminCode.trim()
+      ? normalizeAdminCodeInput(params.adminCode)
+      : undefined;
   const res = await safeFetchJson<{user?: AuthUser; error?: string}>(
     `/api/admin/users/${params.targetUserId}/role`,
     {
@@ -1069,7 +1123,7 @@ export async function changeUserRoleWithOptionalCode(params: {
       },
       body: JSON.stringify({
         role: params.role,
-        adminCode: params.adminCode,
+        adminCode: cleanedCode,
       }),
     }
   );

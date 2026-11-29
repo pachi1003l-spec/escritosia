@@ -1688,7 +1688,11 @@ export function removePushSubscription(userId: string, endpoint?: string) {
 // ---------- Dynamic Founder Server Admin Codes & Security Dashboard ----------
 
 function normalizeAdminCodeInput(rawCode: string): string {
-  return rawCode.trim().toUpperCase();
+  return rawCode
+    .trim()
+    .replace(/[‐‑‒–—−]/g, '-')
+    .replace(/[\u200B-\u200D\uFEFF\s]+/g, '')
+    .toUpperCase();
 }
 
 function hashAdminServerCode(rawCode: string): string {
@@ -1738,7 +1742,8 @@ function consumeValidAdminServerCode(
   actor: StoredUser,
   rawCode: string
 ): StoredAdminServerCode {
-  const normalized = normalizeAdminCodeInput(rawCode);
+  const trimmed = rawCode.trim();
+  const normalized = normalizeAdminCodeInput(trimmed);
   if (!normalized || normalized.length < 8) {
     throw new Error('Ingresa un código válido de administrador de servidor generado por el Fundador.');
   }
@@ -1749,14 +1754,19 @@ function consumeValidAdminServerCode(
   if (!entry) {
     throw new Error('El código de administrador no es válido o no existe en este servidor.');
   }
-  if (entry.revokedAt) {
-    throw new Error('Este código de administrador fue revocado por el Fundador.');
+
+  const record = toAdminCodeRecord(entry);
+  if (record.status === 'revocado') {
+    throw new Error('Este código de administrador fue revocado por el Fundador y ya no está activo.');
   }
-  if (entry.singleUse && entry.usedAt) {
-    throw new Error('Este código de un solo uso ya fue utilizado anteriormente.');
+  if (record.status === 'usado') {
+    throw new Error('Este código de un solo uso ya fue utilizado y dejó de estar activo.');
   }
-  if (entry.expiresAt && entry.expiresAt <= new Date().toISOString()) {
-    throw new Error('Este código de administrador ha expirado.');
+  if (record.expired) {
+    throw new Error('Este código de administrador ha expirado y ya no está activo.');
+  }
+  if (record.status !== 'activo') {
+    throw new Error('El código de administrador no se encuentra en estado activo.');
   }
 
   const nowIso = new Date().toISOString();

@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import type {NextFunction, Request, Response} from 'express';
 import type {UserRole} from '../src/types/escritosia.ts';
 
@@ -14,11 +16,36 @@ export interface AuthenticatedRequest extends Request {
   authUser?: AuthTokenPayload;
 }
 
-const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
+const SECRET_FILE_PATH = path.resolve(process.cwd(), '.data', '.session-secret');
+let cachedFallbackSecret: string | null = null;
+
+function getOrCreatePersistedSecret(): string {
+  if (cachedFallbackSecret) return cachedFallbackSecret;
+  try {
+    const dir = path.dirname(SECRET_FILE_PATH);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, {recursive: true});
+    }
+    if (fs.existsSync(SECRET_FILE_PATH)) {
+      const existing = fs.readFileSync(SECRET_FILE_PATH, 'utf-8').trim();
+      if (existing.length >= 32) {
+        cachedFallbackSecret = existing;
+        return existing;
+      }
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(SECRET_FILE_PATH, generated, {encoding: 'utf-8', mode: 0o600});
+    cachedFallbackSecret = generated;
+    return generated;
+  } catch {
+    cachedFallbackSecret = crypto.randomBytes(32).toString('hex');
+    return cachedFallbackSecret;
+  }
+}
 
 function getSessionSecret(): string {
   const configured = process.env.SESSION_SECRET?.trim();
-  return configured && configured.length >= 16 ? configured : EPHEMERAL_FALLBACK_SECRET;
+  return configured && configured.length >= 16 ? configured : getOrCreatePersistedSecret();
 }
 
 export function hashPassword(password: string): string {
