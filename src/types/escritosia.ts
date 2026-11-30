@@ -167,6 +167,9 @@ export interface Folder {
   baseVersion: number;
   updatedAt: string;
   syncStatus: SyncStatus;
+  visibility?: 'private' | 'public';
+  ownerUserId?: string;
+  ownerAuthorName?: string;
 }
 
 export interface LibraryImage {
@@ -183,6 +186,9 @@ export interface LibraryImage {
   associatedDocIds: string[];
   createdAt: string;
   syncStatus: SyncStatus;
+  visibility?: 'private' | 'public';
+  ownerUserId?: string;
+  ownerAuthorName?: string;
 }
 
 export type LegalDocumentId =
@@ -364,6 +370,32 @@ export interface CommunityPost {
   publishedAt: string;
   updatedAt: string;
   ageRestrictedForViewer?: boolean;
+}
+
+export interface PublicFolderCollection {
+  id: string;
+  ownerUserId: string;
+  ownerAuthorName: string;
+  name: string;
+  description: string;
+  coverImageUrl: string | null;
+  publicDocsCount: number;
+  publicPosts: CommunityPost[];
+  updatedAt: string;
+}
+
+export interface PublicLibraryAsset {
+  id: string;
+  ownerUserId: string;
+  ownerAuthorName: string;
+  title: string;
+  url: string;
+  source: 'ai' | 'upload' | 'editorial';
+  prompt?: string;
+  aspectRatio: AspectRatio;
+  aiGenerated: boolean;
+  providerLabel: string;
+  createdAt: string;
 }
 
 export interface PublicAuthorProfile {

@@ -38,6 +38,7 @@ import type {
 } from '../types/escritosia';
 import {PWAInstallButton} from './PWAInstallButton';
 import {SyncStatusLabel} from './SyncStatusLabel';
+import {publishDocumentToSharedCloud} from '../services/sharedCloudService';
 import {safeFetchJson} from '../utils/apiClient';
 
 const CONTENT_WARNING_OPTIONS: ContentWarningTag[] = [
@@ -69,7 +70,24 @@ interface EditorWorkspaceProps {
   onCreateDoc: (folderId?: string | null) => Promise<void>;
   onUpdateDoc: (
     docId: string,
-    patch: Partial<Pick<LiteraryDocument, 'title' | 'content' | 'folderId' | 'formatting' | 'embeddedImages' | 'coverImageId' | 'backgroundImageId'>>
+    patch: Partial<
+      Pick<
+        LiteraryDocument,
+        | 'title'
+        | 'content'
+        | 'folderId'
+        | 'formatting'
+        | 'embeddedImages'
+        | 'coverImageId'
+        | 'backgroundImageId'
+        | 'visibility'
+        | 'publishDestination'
+        | 'commentPolicy'
+        | 'ageRating'
+        | 'contentWarnings'
+        | 'archived'
+      >
+    >
   ) => void;
   onApplyServerDoc: (doc: LiteraryDocument) => Promise<void>;
   onUpdateSharedDoc: (
@@ -222,8 +240,26 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     setPublishing(true);
     setPublishFeedback(null);
     try {
-      // 1. Immediately update and persist publication settings to private local vault
-      const locallyUpdatedDoc: LiteraryDocument = {
+      // 1. Update local draft metadata cleanly & enqueue sync before publishing
+      onUpdateDoc(ownActiveDoc.id, {
+        publishDestination: pubDestination,
+        visibility: pubVisibility,
+        commentPolicy: pubCommentPolicy,
+        ageRating: pubAgeRating,
+        contentWarnings: pubWarnings,
+        archived: pubArchived,
+      });
+
+      // 2. Flush any pending draft/cover changes to the server so /api/community/publish finds the latest version
+      if (isOnline) {
+        await onRetrySync().catch(() => {});
+      }
+
+      const resolvedCoverUrl = ownActiveDoc.coverImageId
+        ? images.find((img) => img.id === ownActiveDoc.coverImageId)?.url ?? null
+        : null;
+
+      const docSnapshot: LiteraryDocument = {
         ...ownActiveDoc,
         publishDestination: pubDestination,
         visibility: pubVisibility,
@@ -233,100 +269,58 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         archived: pubArchived,
         localUpdatedAt: new Date().toISOString(),
       };
-      await onApplyServerDoc(locallyUpdatedDoc);
 
-      // 2. Safe remote sync if server endpoint is reachable (prevents 404 HTML Unexpected token errors)
-      let serverSynced = false;
-      if (isOnline) {
-        try {
-          await onRetrySync().catch(() => {});
-          const result = await safeFetchJson<{document?: LiteraryDocument}>('/api/community/publish', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${authToken}`,
-            },
-            body: JSON.stringify({
-              docId: ownActiveDoc.id,
-              destination: pubDestination,
-              visibility: pubVisibility,
-              commentPolicy: pubCommentPolicy,
-              ageRating: pubAgeRating,
-              contentWarnings: pubWarnings,
-              archived: pubArchived,
-            }),
+      // 3. Publish or unpublish across unified shared persistence (Express API -> Cloud DB -> Local cache)
+      const pubRes = await publishDocumentToSharedCloud({
+        authToken,
+        currentUser,
+        doc: docSnapshot,
+        coverImageUrl: resolvedCoverUrl,
+        destination: pubDestination,
+        visibility: pubVisibility,
+        commentPolicy: pubCommentPolicy,
+        ageRating: pubAgeRating,
+        contentWarnings: pubWarnings,
+        archived: pubArchived,
+        isOnline,
+      });
+
+      if (!pubRes.ok) {
+        setPublishFeedback(pubRes.error || 'No se pudo aplicar la configuración de publicación.');
+        return;
+      }
+
+      if (pubRes.document) {
+        if (pubRes.source === 'server' || pubRes.source === 'cloud') {
+          await onApplyServerDoc(pubRes.document);
+        } else {
+          onUpdateDoc(ownActiveDoc.id, {
+            publishDestination: pubRes.document.publishDestination,
+            visibility: pubRes.document.visibility,
+            commentPolicy: pubRes.document.commentPolicy,
+            ageRating: pubRes.document.ageRating,
+            contentWarnings: pubRes.document.contentWarnings,
+            archived: pubRes.document.archived,
           });
-          if (result.ok && result.data?.document) {
-            await onApplyServerDoc(result.data.document);
-            serverSynced = true;
-          }
-        } catch {
-          // Keep local changes intact
         }
       }
 
-      // 3. Mirror to local community posts storage if public/followers so it renders in Muro/Rincón
-      if (
+      const isShared =
         pubDestination !== 'none' &&
         (pubVisibility === 'public' || pubVisibility === 'followers') &&
-        !pubArchived
-      ) {
-        try {
-          const localPostsKey = 'escritosia_local_community_posts';
-          const raw = window.localStorage.getItem(localPostsKey);
-          const posts: Array<Record<string, unknown> & {id?: string; docId?: string; likesCount?: number; commentsCount?: number; savesCount?: number; viewsCount?: number}> = raw ? JSON.parse(raw) : [];
+        !pubArchived;
 
-          const existingIdx = posts.findIndex(
-            (p) => p.docId === ownActiveDoc.id || (ownActiveDoc.publishedPostId && p.id === ownActiveDoc.publishedPostId)
-          );
-          const nowIso = new Date().toISOString();
-          const postItem = {
-            id: ownActiveDoc.publishedPostId || `post-local-${ownActiveDoc.id}`,
-            docId: ownActiveDoc.id,
-            authorUserId: currentUser.id,
-            authorName: currentUser.authorName,
-            title: ownActiveDoc.title || 'Escrito sin título',
-            excerpt: ownActiveDoc.content.trim().slice(0, 240) || 'Sin contenido aún.',
-            content: ownActiveDoc.content,
-            coverImageUrl: null,
-            destination: pubDestination,
-            visibility: pubVisibility,
-            commentPolicy: pubCommentPolicy,
-            ageRating: pubAgeRating,
-            contentWarnings: pubWarnings,
-            contentCategory: ownActiveDoc.contentCategory ?? 'general',
-            archived: false,
-            moderationStatus: 'ok',
-            publishedAt: existingIdx >= 0 && typeof posts[existingIdx].publishedAt === 'string' ? posts[existingIdx].publishedAt : nowIso,
-            updatedAt: nowIso,
-            likesCount: existingIdx >= 0 ? (posts[existingIdx].likesCount ?? 0) : 0,
-            commentsCount: existingIdx >= 0 ? (posts[existingIdx].commentsCount ?? 0) : 0,
-            savesCount: existingIdx >= 0 ? (posts[existingIdx].savesCount ?? 0) : 0,
-            viewsCount: existingIdx >= 0 ? (posts[existingIdx].viewsCount ?? 0) : 0,
-            likedByMe: false,
-            savedByMe: false,
-            collaborators: (ownActiveDoc.collaborators || []).map((c) => ({
-              userId: c.userId,
-              authorName: c.authorName,
-              role: c.role,
-            })),
-          };
-          if (existingIdx >= 0) {
-            posts[existingIdx] = {...posts[existingIdx], ...postItem};
-          } else {
-            posts.unshift(postItem);
-          }
-          window.localStorage.setItem(localPostsKey, JSON.stringify(posts));
-        } catch {
-          // Ignore
-        }
+      if (!isShared) {
+        setPublishFeedback('Configuración de visibilidad y privacidad guardada en tu bóveda.');
+      } else if (pubRes.source === 'local') {
+        setPublishFeedback(
+          `Publicado en ${pubDestination === 'muro' ? 'Muro' : 'Rincón'} (${pubAgeRating}) en modo local. Configura el servidor o base de datos en la nube para sincronizar con otras cuentas.`
+        );
+      } else {
+        setPublishFeedback(
+          `Publicado en ${pubDestination === 'muro' ? 'Muro' : 'Rincón'} (${pubAgeRating}). Sincronizado en la comunidad.`
+        );
       }
-
-      setPublishFeedback(
-        pubDestination !== 'none' && (pubVisibility === 'public' || pubVisibility === 'followers') && !pubArchived
-          ? `Publicado en ${pubDestination === 'muro' ? 'Muro' : 'Rincón'} (${pubAgeRating}). Guardado correctamente.`
-          : 'Configuración de visibilidad y privacidad guardada en tu bóveda.'
-      );
     } catch (err) {
       setPublishFeedback(err instanceof Error ? err.message : 'Error al guardar publicación.');
     } finally {
@@ -500,13 +494,17 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                   <span className="font-metrics">{wc} pal.</span>
                   <span aria-hidden="true">·</span>
                   <span>
-                    {doc.publishDestination && doc.publishDestination !== 'none'
+                    {doc.publishDestination && doc.publishDestination !== 'none' && !doc.archived
                       ? doc.publishDestination === 'muro'
                         ? 'Muro'
                         : 'Rincón'
-                      : doc.downloadedOffline
-                        ? 'Local'
-                        : 'Solo red'}
+                      : doc.syncStatus === 'synced'
+                        ? doc.downloadedOffline
+                          ? 'Nube y local'
+                          : 'En la nube'
+                        : doc.downloadedOffline
+                          ? 'Local'
+                          : 'Solo red'}
                   </span>
                 </div>
                 <div className="mt-1.5">

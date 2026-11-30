@@ -925,9 +925,14 @@ export function applySyncPush(userId: string, payload: SyncPushRequest): SyncPus
     if (!item || !item.folder || seenSet.has(item.mutationId)) continue;
     seenSet.add(item.mutationId);
     const existingIdx = ws.folders.findIndex((f) => f.id === item.folder.id);
+    const folderVisibility: 'private' | 'public' =
+      item.folder.visibility === 'public' ? 'public' : 'private';
     if (existingIdx === -1) {
       ws.folders.push({
         ...item.folder,
+        visibility: folderVisibility,
+        ownerUserId: userId,
+        ownerAuthorName: user.authorName,
         version: 1,
         baseVersion: 1,
         syncStatus: 'synced',
@@ -937,6 +942,12 @@ export function applySyncPush(userId: string, payload: SyncPushRequest): SyncPus
       const current = ws.folders[existingIdx];
       ws.folders[existingIdx] = {
         ...item.folder,
+        visibility:
+          item.folder.visibility === 'public' || item.folder.visibility === 'private'
+            ? item.folder.visibility
+            : current.visibility ?? 'private',
+        ownerUserId: current.ownerUserId ?? userId,
+        ownerAuthorName: user.authorName,
         version: current.version + 1,
         baseVersion: current.version + 1,
         syncStatus: 'synced',
@@ -953,14 +964,26 @@ export function applySyncPush(userId: string, payload: SyncPushRequest): SyncPus
     if (!item || !item.image || seenSet.has(item.mutationId)) continue;
     seenSet.add(item.mutationId);
     const existingIdx = ws.images.findIndex((img) => img.id === item.image.id);
+    const imgVisibility: 'private' | 'public' =
+      item.image.visibility === 'public' ? 'public' : 'private';
     if (existingIdx === -1) {
       ws.images.push({
         ...item.image,
+        visibility: imgVisibility,
+        ownerUserId: userId,
+        ownerAuthorName: user.authorName,
         syncStatus: 'synced',
       });
     } else {
+      const current = ws.images[existingIdx];
       ws.images[existingIdx] = {
         ...item.image,
+        visibility:
+          item.image.visibility === 'public' || item.image.visibility === 'private'
+            ? item.image.visibility
+            : current.visibility ?? 'private',
+        ownerUserId: current.ownerUserId ?? userId,
+        ownerAuthorName: user.authorName,
         syncStatus: 'synced',
       };
     }
@@ -1061,15 +1084,19 @@ export function applySyncPush(userId: string, payload: SyncPushRequest): SyncPus
         };
         acceptedDocIds.push(incoming.id);
 
-        // Keep community publication text synced if this doc is published & not moderated
+        // Keep community publication text and cover synced if this doc is published & not moderated
         if (ws.documents[existingIdx].publishedPostId) {
           const postIdx = db.publications.findIndex(
             (p) => p.id === ws.documents[existingIdx].publishedPostId && p.authorUserId === userId
           );
           if (postIdx !== -1 && db.publications[postIdx].moderationStatus === 'ok') {
+            const coverImg = ws.documents[existingIdx].coverImageId
+              ? ws.images.find((img) => img.id === ws.documents[existingIdx].coverImageId)
+              : null;
             db.publications[postIdx].title = incoming.title || 'Sin título';
             db.publications[postIdx].content = incoming.content;
-            db.publications[postIdx].excerpt = incoming.content.slice(0, 260);
+            db.publications[postIdx].excerpt = incoming.content.trim().slice(0, 280);
+            db.publications[postIdx].coverImageUrl = coverImg?.url ?? null;
             db.publications[postIdx].updatedAt = now;
           }
         }

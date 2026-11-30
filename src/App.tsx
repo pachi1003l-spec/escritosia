@@ -13,6 +13,13 @@ import {PWAInstallButton} from './components/PWAInstallButton';
 import {QuoteCardModal} from './components/QuoteCardModal';
 import {useOnlineStatus} from './hooks/usePWAInstall';
 import {localDb} from './services/localDb';
+import {
+  removePublicAssetFromSharedCloud,
+  removePublicFolderFromSharedCloud,
+  removePublishedDocFromSharedCloud,
+  setFolderVisibilityShared,
+  setLibraryImageVisibilityShared,
+} from './services/sharedCloudService';
 import {fetchInitialState, runSynchronization} from './services/syncEngine';
 import {safeFetchJson} from './utils/apiClient';
 import type {
@@ -155,45 +162,86 @@ export default function App() {
     setPendingCount(q.length);
   }, []);
 
+  const syncInFlightRef = useRef<Promise<void> | null>(null);
+  const resyncRequestedRef = useRef(false);
+
   const performSync = useCallback(
     async (explicitToken?: string, explicitDeviceId?: string, explicitDeviceName?: string) => {
       const token = explicitToken ?? authSession?.token;
-      if (!token || !effectivelyOnline || syncing) return;
-      setSyncing(true);
-      setDocuments((prev) =>
-        prev.map((d) =>
-          d.syncStatus === 'pending-sync' || d.syncStatus === 'local-saved' || d.syncStatus === 'sync-error'
-            ? {...d, syncStatus: 'syncing'}
-            : d
-        )
-      );
+      if (!token || !effectivelyOnline) return;
 
-      const result = await runSynchronization({
-        token,
-        deviceId: explicitDeviceId ?? deviceId,
-        deviceName: explicitDeviceName ?? deviceName,
-      });
-
-      setDocuments(result.documents);
-      setFolders(result.folders);
-      setImages(result.images);
-      if (result.account) setAccount(result.account);
-      await refreshPendingCount();
-      setSyncing(false);
-
-      if (result.conflictCount > 0) {
-        setLastSyncNotice(
-          `Sincronización pausada en ${result.conflictCount} escrito(s) con conflicto de versiones. Elige qué versión conservar.`
-        );
-      } else if (result.ok) {
-        setLastSyncNotice(
-          `Sincronización completada a las ${new Date(result.syncedAt ?? Date.now()).toLocaleTimeString('es-ES')}.`
-        );
-      } else if (result.error) {
-        setLastSyncNotice(`No se pudo completar la sincronización: ${result.error}`);
+      if (syncInFlightRef.current) {
+        resyncRequestedRef.current = true;
+        await syncInFlightRef.current;
+        return;
       }
+
+      const runPass = async () => {
+        if (syncTimerRef.current) {
+          clearTimeout(syncTimerRef.current);
+          syncTimerRef.current = null;
+        }
+        setSyncing(true);
+        try {
+          do {
+            resyncRequestedRef.current = false;
+            setDocuments((prev) =>
+              prev.map((d) =>
+                d.syncStatus === 'pending-sync' || d.syncStatus === 'local-saved' || d.syncStatus === 'sync-error'
+                  ? {...d, syncStatus: 'syncing'}
+                  : d
+              )
+            );
+            setFolders((prev) =>
+              prev.map((f) =>
+                f.syncStatus === 'pending-sync' || f.syncStatus === 'local-saved' || f.syncStatus === 'sync-error'
+                  ? {...f, syncStatus: 'syncing'}
+                  : f
+              )
+            );
+            setImages((prev) =>
+              prev.map((img) =>
+                img.syncStatus === 'pending-sync' || img.syncStatus === 'local-saved' || img.syncStatus === 'sync-error'
+                  ? {...img, syncStatus: 'syncing'}
+                  : img
+              )
+            );
+
+            const result = await runSynchronization({
+              token,
+              deviceId: explicitDeviceId ?? deviceId,
+              deviceName: explicitDeviceName ?? deviceName,
+            });
+
+            setDocuments(result.documents);
+            setFolders(result.folders);
+            setImages(result.images);
+            if (result.account) setAccount(result.account);
+            await refreshPendingCount();
+
+            if (result.conflictCount > 0) {
+              setLastSyncNotice(
+                `Sincronización pausada en ${result.conflictCount} escrito(s) con conflicto de versiones. Elige qué versión conservar.`
+              );
+            } else if (result.ok) {
+              setLastSyncNotice(
+                `Sincronización completada a las ${new Date(result.syncedAt ?? Date.now()).toLocaleTimeString('es-ES')}.`
+              );
+            } else if (result.error) {
+              setLastSyncNotice(`No se pudo completar la sincronización: ${result.error}`);
+            }
+          } while (resyncRequestedRef.current);
+        } finally {
+          setSyncing(false);
+          syncInFlightRef.current = null;
+        }
+      };
+
+      const promise = runPass();
+      syncInFlightRef.current = promise;
+      await promise;
     },
-    [authSession, effectivelyOnline, syncing, deviceId, deviceName, refreshPendingCount]
+    [authSession, effectivelyOnline, deviceId, deviceName, refreshPendingCount]
   );
 
   const refreshRemoteAccountAndShared = useCallback(
@@ -464,6 +512,7 @@ export default function App() {
 
   const handleDeleteDoc = async (docId: string) => {
     const now = new Date().toISOString();
+    const target = documents.find((d) => d.id === docId);
     setDocuments((prev) => {
       const remaining = prev.filter((d) => d.id !== docId);
       if (activeDocId === docId) {
@@ -472,6 +521,16 @@ export default function App() {
       return remaining;
     });
     await localDb.deleteDocument(docId);
+    if (
+      target &&
+      (target.publishedPostId || (target.publishDestination && target.publishDestination !== 'none'))
+    ) {
+      void removePublishedDocFromSharedCloud({
+        docId,
+        publishedPostId: target.publishedPostId,
+        isOnline: effectivelyOnline,
+      });
+    }
     await localDb.enqueueMutation({
       mutationId: crypto.randomUUID(),
       entityType: 'document',
@@ -533,11 +592,18 @@ export default function App() {
 
   const handleDeleteFolder = async (folderId: string) => {
     const now = new Date().toISOString();
+    const target = folders.find((f) => f.id === folderId);
     setFolders((prev) => prev.filter((f) => f.id !== folderId));
     setDocuments((prev) =>
       prev.map((d) => (d.folderId === folderId ? {...d, folderId: null} : d))
     );
     await localDb.deleteFolder(folderId);
+    if (target?.visibility === 'public') {
+      void removePublicFolderFromSharedCloud({
+        folderId,
+        isOnline: effectivelyOnline,
+      });
+    }
     await localDb.enqueueMutation({
       mutationId: crypto.randomUUID(),
       entityType: 'folder',
@@ -669,8 +735,15 @@ export default function App() {
 
   const handleDeleteImage = async (imgId: string) => {
     const now = new Date().toISOString();
+    const target = images.find((i) => i.id === imgId);
     setImages((prev) => prev.filter((i) => i.id !== imgId));
     await localDb.deleteImage(imgId);
+    if (target?.visibility === 'public') {
+      void removePublicAssetFromSharedCloud({
+        imageId: imgId,
+        isOnline: effectivelyOnline,
+      });
+    }
     await localDb.enqueueMutation({
       mutationId: crypto.randomUUID(),
       entityType: 'image',
@@ -692,6 +765,111 @@ export default function App() {
     await localDb.saveImage(updated);
     if (next) void localDb.cacheMediaUrl(img.url);
     else void localDb.removeMediaUrlFromCache(img.url);
+  };
+
+  const handleToggleFolderVisibility = async (
+    folderId: string,
+    visibility: 'private' | 'public'
+  ) => {
+    const folder = folders.find((f) => f.id === folderId);
+    if (!folder) return;
+    const now = new Date().toISOString();
+    const optimistic: Folder = {
+      ...folder,
+      visibility,
+      updatedAt: now,
+      syncStatus: effectivelyOnline ? 'pending-sync' : 'local-saved',
+    };
+    setFolders((prev) => prev.map((f) => (f.id === folderId ? optimistic : f)));
+    await localDb.saveFolder(optimistic);
+    await localDb.enqueueMutation({
+      mutationId: crypto.randomUUID(),
+      entityType: 'folder',
+      action: 'upsert',
+      entityId: folderId,
+      payload: null,
+      queuedAt: now,
+    });
+    await refreshPendingCount();
+    if (effectivelyOnline) {
+      await performSync();
+    }
+    const res = await setFolderVisibilityShared({
+      authToken: authSession.token,
+      currentUser: authSession.user,
+      folder: optimistic,
+      visibility,
+      documents,
+      images,
+      isOnline: effectivelyOnline,
+    });
+    if (!res.error) {
+      setFolders((prev) => prev.map((f) => (f.id === folderId ? res.folder : f)));
+      await localDb.saveFolder(res.folder);
+      if (res.syncedToCloud) {
+        const q = await localDb.getSyncQueue();
+        const clearIds = q
+          .filter((m) => m.entityType === 'folder' && m.entityId === folderId)
+          .map((m) => m.mutationId);
+        if (clearIds.length > 0) await localDb.clearSyncQueueIds(clearIds);
+      }
+      await refreshPendingCount();
+    } else {
+      setFolders((prev) => prev.map((f) => (f.id === folderId ? folder : f)));
+      await localDb.saveFolder(folder);
+      await refreshPendingCount();
+    }
+  };
+
+  const handleToggleImageVisibility = async (
+    imageId: string,
+    visibility: 'private' | 'public'
+  ) => {
+    const image = images.find((i) => i.id === imageId);
+    if (!image) return;
+    const now = new Date().toISOString();
+    const optimistic: LibraryImage = {
+      ...image,
+      visibility,
+      syncStatus: effectivelyOnline ? 'pending-sync' : 'local-saved',
+    };
+    setImages((prev) => prev.map((i) => (i.id === imageId ? optimistic : i)));
+    await localDb.saveImage(optimistic);
+    await localDb.enqueueMutation({
+      mutationId: crypto.randomUUID(),
+      entityType: 'image',
+      action: 'upsert',
+      entityId: imageId,
+      payload: null,
+      queuedAt: now,
+    });
+    await refreshPendingCount();
+    if (effectivelyOnline) {
+      await performSync();
+    }
+    const res = await setLibraryImageVisibilityShared({
+      authToken: authSession.token,
+      currentUser: authSession.user,
+      image: optimistic,
+      visibility,
+      isOnline: effectivelyOnline,
+    });
+    if (!res.error) {
+      setImages((prev) => prev.map((i) => (i.id === imageId ? res.image : i)));
+      await localDb.saveImage(res.image);
+      if (res.syncedToCloud) {
+        const q = await localDb.getSyncQueue();
+        const clearIds = q
+          .filter((m) => m.entityType === 'image' && m.entityId === imageId)
+          .map((m) => m.mutationId);
+        if (clearIds.length > 0) await localDb.clearSyncQueueIds(clearIds);
+      }
+      await refreshPendingCount();
+    } else {
+      setImages((prev) => prev.map((i) => (i.id === imageId ? image : i)));
+      await localDb.saveImage(image);
+      await refreshPendingCount();
+    }
   };
 
   const handleResolveConflict = async (params: {
@@ -844,6 +1022,10 @@ export default function App() {
   };
 
   const handleApplyServerDoc = async (serverDoc: LiteraryDocument) => {
+    if (syncTimerRef.current) {
+      clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
     const synced: LiteraryDocument = {
       ...serverDoc,
       syncStatus: 'synced',
@@ -852,6 +1034,14 @@ export default function App() {
     };
     setDocuments((prev) => prev.map((d) => (d.id === synced.id ? synced : d)));
     await localDb.saveDocument(synced);
+    const q = await localDb.getSyncQueue();
+    const clearIds = q
+      .filter((m) => m.entityType === 'document' && m.entityId === synced.id)
+      .map((m) => m.mutationId);
+    if (clearIds.length > 0) {
+      await localDb.clearSyncQueueIds(clearIds);
+    }
+    await refreshPendingCount();
   };
 
   const handleUpdateSharedDoc = async (
@@ -1076,6 +1266,7 @@ export default function App() {
             <CommunityHubView
               authToken={authSession.token}
               currentUser={authSession.user}
+              documents={documents}
               isOnline={effectivelyOnline}
               darkMode={darkMode}
               onToggleDarkMode={() => setDarkMode((d) => !d)}
@@ -1084,6 +1275,9 @@ export default function App() {
 
           {activeTab === 'folders' && (
             <FoldersView
+              authToken={authSession.token}
+              currentUser={authSession.user}
+              isOnline={effectivelyOnline}
               folders={folders}
               documents={documents}
               images={images}
@@ -1092,6 +1286,7 @@ export default function App() {
               onCreateFolder={handleCreateFolder}
               onDeleteFolder={handleDeleteFolder}
               onToggleFolderOffline={handleToggleFolderOffline}
+              onToggleFolderVisibility={handleToggleFolderVisibility}
               onOpenFolderInEditor={(docId) => {
                 setActiveDocId(docId);
                 setActiveTab('editor');
@@ -1103,6 +1298,9 @@ export default function App() {
 
           {activeTab === 'library' && (
             <LibraryView
+              authToken={authSession.token}
+              currentUser={authSession.user}
+              isOnline={effectivelyOnline}
               images={images}
               documents={documents}
               activeDocument={activeDoc}
@@ -1111,6 +1309,7 @@ export default function App() {
               onUploadImage={handleUploadImage}
               onOpenAIStudio={() => setAiModalContext({mode: 'editor', folder: null})}
               onToggleImageOffline={handleToggleImageOffline}
+              onToggleImageVisibility={handleToggleImageVisibility}
               onAssociateDoc={async (imageId, docId) => {
                 const img = images.find((i) => i.id === imageId);
                 if (!img || img.associatedDocIds.includes(docId)) return;

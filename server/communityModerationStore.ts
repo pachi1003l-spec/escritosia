@@ -20,6 +20,8 @@ import type {
   PrivacyArCoRequest,
   PrivacySettings,
   PublicAuthorProfile,
+  PublicFolderCollection,
+  PublicLibraryAsset,
   ReportReason,
   ReportStatus,
   ReportTargetType,
@@ -1126,6 +1128,163 @@ export function getAuthorPersonalStats(userId: string) {
     ).length,
     followersCount: db.users.filter((u) => u.followingUserIds.includes(user.id)).length,
   };
+}
+
+// ---------- Public Folders / Collections & Shared Public Library (Strict Private Isolation) ----------
+
+export function setFolderVisibility(
+  userId: string,
+  folderId: string,
+  visibility: 'private' | 'public'
+) {
+  assertAccountCanMutate(userId);
+  const db = loadDb();
+  const user = getEffectiveUser(db, userId);
+  const ws = requireUserWorkspace(db, userId);
+  const idx = ws.folders.findIndex((f) => f.id === folderId);
+  if (idx === -1) {
+    throw new Error('Carpeta no encontrada en tu taller.');
+  }
+  const nextVisibility: 'private' | 'public' = visibility === 'public' ? 'public' : 'private';
+  if (nextVisibility === 'public') {
+    const safety = checkContentSafety(`${ws.folders[idx].name}\n${ws.folders[idx].description}`);
+    if (!safety.ok) throw new Error(safety.reason);
+  }
+  const now = new Date().toISOString();
+  ws.folders[idx] = {
+    ...ws.folders[idx],
+    visibility: nextVisibility,
+    ownerUserId: user.id,
+    ownerAuthorName: user.authorName,
+    updatedAt: now,
+    version: ws.folders[idx].version + 1,
+    baseVersion: ws.folders[idx].version + 1,
+    syncStatus: 'synced',
+  };
+  saveDb(db);
+  return ws.folders[idx];
+}
+
+export function getPublicFolders(viewerUserId: string, query?: string): PublicFolderCollection[] {
+  const db = loadDb();
+  const viewer = getEffectiveUser(db, viewerUserId);
+  const q = (query ?? '').trim().toLowerCase();
+  const collections: PublicFolderCollection[] = [];
+
+  for (const ownerId of Object.keys(db.workspaces)) {
+    const owner = db.users.find((u) => u.id === ownerId);
+    if (!owner || owner.accountStatus === 'permanently_suspended') continue;
+    if (isBlockedBetween(viewer, owner)) continue;
+    if (viewer.mutedUserIds.includes(owner.id)) continue;
+
+    const ws = db.workspaces[ownerId];
+    for (const folder of ws.folders) {
+      // Strictly isolate private folders
+      if (folder.visibility !== 'public') continue;
+
+      const coverImg = folder.coverImageId
+        ? ws.images.find((img) => img.id === folder.coverImageId)
+        : null;
+
+      // Only include works inside this folder that are explicitly published & visible to viewer
+      const publicDocsInFolder = ws.documents.filter((d) => d.folderId === folder.id && d.publishedPostId);
+      const visiblePosts: CommunityPost[] = [];
+      for (const doc of publicDocsInFolder) {
+        const post = db.publications.find(
+          (p) => p.id === doc.publishedPostId && p.authorUserId === ownerId
+        );
+        if (!post || post.archived || post.moderationStatus !== 'ok') continue;
+        if (post.visibility === 'followers' && post.authorUserId !== viewer.id) {
+          if (!viewer.followingUserIds.includes(post.authorUserId)) continue;
+        }
+        visiblePosts.push(formatPostForViewer(db, post, viewer));
+      }
+
+      if (q) {
+        const hay = `${folder.name} ${folder.description} ${owner.authorName} ${visiblePosts
+          .map((p) => p.title)
+          .join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+
+      collections.push({
+        id: folder.id,
+        ownerUserId: owner.id,
+        ownerAuthorName: owner.authorName,
+        name: folder.name,
+        description: folder.description,
+        coverImageUrl: coverImg?.url ?? null,
+        publicDocsCount: visiblePosts.length,
+        publicPosts: visiblePosts,
+        updatedAt: folder.updatedAt,
+      });
+    }
+  }
+
+  return collections.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export function setLibraryImageVisibility(
+  userId: string,
+  imageId: string,
+  visibility: 'private' | 'public'
+) {
+  assertAccountCanMutate(userId);
+  const db = loadDb();
+  const user = getEffectiveUser(db, userId);
+  const ws = requireUserWorkspace(db, userId);
+  const idx = ws.images.findIndex((img) => img.id === imageId);
+  if (idx === -1) {
+    throw new Error('Imagen no encontrada en tu biblioteca personal.');
+  }
+  const nextVisibility: 'private' | 'public' = visibility === 'public' ? 'public' : 'private';
+  if (nextVisibility === 'public') {
+    const safety = checkContentSafety(`${ws.images[idx].title}\n${ws.images[idx].prompt ?? ''}`);
+    if (!safety.ok) throw new Error(safety.reason);
+  }
+  ws.images[idx] = {
+    ...ws.images[idx],
+    visibility: nextVisibility,
+    ownerUserId: user.id,
+    ownerAuthorName: user.authorName,
+    syncStatus: 'synced',
+  };
+  saveDb(db);
+  return ws.images[idx];
+}
+
+export function getPublicLibraryAssets(viewerUserId: string): PublicLibraryAsset[] {
+  const db = loadDb();
+  const viewer = getEffectiveUser(db, viewerUserId);
+  const assets: PublicLibraryAsset[] = [];
+
+  for (const ownerId of Object.keys(db.workspaces)) {
+    const owner = db.users.find((u) => u.id === ownerId);
+    if (!owner || owner.accountStatus === 'permanently_suspended') continue;
+    if (isBlockedBetween(viewer, owner)) continue;
+    if (viewer.mutedUserIds.includes(owner.id)) continue;
+
+    const ws = db.workspaces[ownerId];
+    for (const img of ws.images) {
+      // Strictly isolate private images
+      if (img.visibility !== 'public') continue;
+      assets.push({
+        id: img.id,
+        ownerUserId: owner.id,
+        ownerAuthorName: owner.authorName,
+        title: img.title,
+        url: img.url,
+        source: img.source,
+        prompt: img.prompt,
+        aspectRatio: img.aspectRatio,
+        aiGenerated: img.aiGenerated,
+        providerLabel: img.providerLabel,
+        createdAt: img.createdAt,
+      });
+    }
+  }
+
+  return assets.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 // ---------- Reports, Moderation, Sanctions & Appeals ----------

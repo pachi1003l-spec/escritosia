@@ -62,18 +62,17 @@ export async function fetchInitialState(params: {
       images: LibraryImage[];
     };
 
-    if (queue.length > 0 || localDocs.some((d) => d.syncStatus !== 'synced')) {
-      return {
-        account: localAccount ?? server.account,
-        documents: localDocs.length > 0 ? localDocs : server.documents,
-        folders: localFolders.length > 0 ? localFolders : server.folders,
-        images: localImages.length > 0 ? localImages : server.images,
-        fromOfflineVault: false,
-      };
-    }
-
+    const pendingDocIds = new Set(
+      queue.filter((m) => m.entityType === 'document').map((m) => m.entityId)
+    );
+    const localDocMap = new Map(localDocs.map((d) => [d.id, d]));
     const localOfflineMap = new Map(localDocs.map((d) => [d.id, d.downloadedOffline]));
-    const mergedDocs = server.documents.map((doc) => {
+
+    const mergedDocs: LiteraryDocument[] = server.documents.map((doc) => {
+      const localVersion = localDocMap.get(doc.id);
+      if (localVersion && (pendingDocIds.has(doc.id) || localVersion.syncStatus === 'conflict')) {
+        return localVersion;
+      }
       const localPin = localOfflineMap.get(doc.id);
       const downloadedOffline = localPin !== undefined ? localPin : doc.downloadedOffline;
       return {
@@ -84,22 +83,60 @@ export async function fetchInitialState(params: {
       };
     });
 
+    // Preserve purely local unsynced new drafts that have not been pushed yet
+    const serverDocIdSet = new Set(server.documents.map((d) => d.id));
+    for (const localDoc of localDocs) {
+      if (!serverDocIdSet.has(localDoc.id) && pendingDocIds.has(localDoc.id)) {
+        mergedDocs.unshift(localDoc);
+      }
+    }
+
+    const pendingFolderIds = new Set(
+      queue.filter((m) => m.entityType === 'folder').map((m) => m.entityId)
+    );
+    const localFolderMap = new Map(localFolders.map((f) => [f.id, f]));
+    const mergedFolders: Folder[] = server.folders.map((folder) => {
+      const localFolder = localFolderMap.get(folder.id);
+      if (localFolder && pendingFolderIds.has(folder.id)) return localFolder;
+      return {...folder, syncStatus: 'synced' as const};
+    });
+    const serverFolderIdSet = new Set(server.folders.map((f) => f.id));
+    for (const lf of localFolders) {
+      if (!serverFolderIdSet.has(lf.id) && pendingFolderIds.has(lf.id)) {
+        mergedFolders.push(lf);
+      }
+    }
+
+    const pendingImageIds = new Set(
+      queue.filter((m) => m.entityType === 'image').map((m) => m.entityId)
+    );
+    const localImgMap = new Map(localImages.map((img) => [img.id, img]));
     const localImgOfflineMap = new Map(localImages.map((img) => [img.id, img.downloadedOffline]));
-    const mergedImages = server.images.map((img) => ({
-      ...img,
-      downloadedOffline: localImgOfflineMap.get(img.id) ?? img.downloadedOffline,
-      syncStatus: 'synced' as const,
-    }));
+    const mergedImages: LibraryImage[] = server.images.map((img) => {
+      const localImg = localImgMap.get(img.id);
+      if (localImg && pendingImageIds.has(img.id)) return localImg;
+      return {
+        ...img,
+        downloadedOffline: localImgOfflineMap.get(img.id) ?? img.downloadedOffline,
+        syncStatus: 'synced' as const,
+      };
+    });
+    const serverImgIdSet = new Set(server.images.map((img) => img.id));
+    for (const li of localImages) {
+      if (!serverImgIdSet.has(li.id) && pendingImageIds.has(li.id)) {
+        mergedImages.unshift(li);
+      }
+    }
 
     await localDb.setAccount(server.account);
-    await localDb.replaceFolders(server.folders);
+    await localDb.replaceFolders(mergedFolders);
     await localDb.replaceImages(mergedImages);
     await localDb.replaceDocuments(mergedDocs);
 
     return {
       account: server.account,
       documents: mergedDocs,
-      folders: server.folders,
+      folders: mergedFolders,
       images: mergedImages,
       fromOfflineVault: false,
     };
@@ -194,14 +231,52 @@ export async function runSynchronization(params: {
     const isJson = contentType.includes('application/json');
 
     // If static deployment (e.g. Vercel without Express backend) returns 404 or HTML fallback,
-    // treat local IndexedDB vault as authoritative and mark items as saved locally.
+    // preserve 'synced' on items already persisted in external cloud DB and mark vault-only items as 'local-saved'.
     if (!isJson || res.status === 404) {
-      const savedLocalDocs = localDocs.map((d) =>
-        d.syncStatus === 'pending-sync' || d.syncStatus === 'syncing'
+      const hasExternalCloud = Boolean(
+        ((import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? '').trim() &&
+          ((import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) ?? '').trim()
+      ) ||
+        Boolean(
+          ((import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined) ?? '').trim() &&
+            ((import.meta.env.VITE_FIREBASE_API_KEY as string | undefined) ?? '').trim()
+        );
+
+      const savedLocalDocs = localDocs.map((d) => {
+        if (
+          hasExternalCloud &&
+          !d.archived &&
+          d.publishedPostId &&
+          d.publishDestination &&
+          d.publishDestination !== 'none' &&
+          (d.visibility === 'public' || d.visibility === 'followers')
+        ) {
+          return {...d, syncStatus: 'synced' as const, syncError: null};
+        }
+        return d.syncStatus === 'pending-sync' || d.syncStatus === 'syncing'
           ? {...d, syncStatus: 'local-saved' as const, syncError: null}
-          : d
-      );
+          : d;
+      });
+      const savedLocalFolders = localFolders.map((f) => {
+        if (hasExternalCloud && f.visibility === 'public') {
+          return {...f, syncStatus: 'synced' as const};
+        }
+        return f.syncStatus === 'pending-sync' || f.syncStatus === 'syncing'
+          ? {...f, syncStatus: 'local-saved' as const}
+          : f;
+      });
+      const savedLocalImages = localImages.map((img) => {
+        if (hasExternalCloud && img.visibility === 'public') {
+          return {...img, syncStatus: 'synced' as const};
+        }
+        return img.syncStatus === 'pending-sync' || img.syncStatus === 'syncing'
+          ? {...img, syncStatus: 'local-saved' as const}
+          : img;
+      });
       await localDb.replaceDocuments(savedLocalDocs);
+      await localDb.replaceFolders(savedLocalFolders);
+      await localDb.replaceImages(savedLocalImages);
+      await localDb.clearSyncQueueIds(queue.map((m) => m.mutationId));
       const nowIso = new Date().toISOString();
       const currentAcc = await localDb.getAccount();
       const updatedAcc: AccountProfile = {
@@ -216,8 +291,8 @@ export async function runSynchronization(params: {
         syncedAt: nowIso,
         conflictCount: 0,
         documents: savedLocalDocs,
-        folders: localFolders,
-        images: localImages,
+        folders: savedLocalFolders,
+        images: savedLocalImages,
         account: updatedAcc,
       };
     }
@@ -263,6 +338,13 @@ export async function runSynchronization(params: {
     }
     await localDb.clearSyncQueueIds(clearIds);
 
+    const localFolderOfflineMap = new Map(localFolders.map((f) => [f.id, f.downloadedOffline]));
+    const syncedFolders: Folder[] = result.serverState.folders.map((f) => ({
+      ...f,
+      downloadedOffline: localFolderOfflineMap.get(f.id) ?? f.downloadedOffline,
+      syncStatus: 'synced',
+    }));
+
     const localImgOfflineMap = new Map(localImages.map((img) => [img.id, img.downloadedOffline]));
     const mergedImages: LibraryImage[] = result.serverState.images.map((img) => ({
       ...img,
@@ -271,7 +353,7 @@ export async function runSynchronization(params: {
     }));
 
     await localDb.setAccount(result.serverState.account);
-    await localDb.replaceFolders(result.serverState.folders);
+    await localDb.replaceFolders(syncedFolders);
     await localDb.replaceImages(mergedImages);
     await localDb.replaceDocuments(mergedDocs);
 
@@ -280,7 +362,7 @@ export async function runSynchronization(params: {
       syncedAt: result.syncedAt,
       conflictCount: result.conflicts.length,
       documents: mergedDocs,
-      folders: result.serverState.folders,
+      folders: syncedFolders,
       images: mergedImages,
       account: result.serverState.account,
     };

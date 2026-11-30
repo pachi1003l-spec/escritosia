@@ -26,37 +26,39 @@ import type {
   AuthUser,
   CommunityComment,
   CommunityPost,
+  LiteraryDocument,
   PublicAuthorProfile,
   ReportReason,
   ReportTargetType,
 } from '../types/escritosia';
 import {ReportModal} from './ReportModal';
 import {safeFetchJson} from '../utils/apiClient';
+import {
+  type AuthorStats,
+  addCommentShared,
+  fetchAuthorProfileShared,
+  fetchAuthorStatsShared,
+  fetchCommunityPostDetailShared,
+  listSharedWorksByCategory,
+  subscribeSharedUpdates,
+  toggleFollowShared,
+  toggleLikeShared,
+  toggleSaveShared,
+} from '../services/sharedCloudService';
 
 interface CommunityHubViewProps {
   authToken: string;
   currentUser: AuthUser;
+  documents: LiteraryDocument[];
   isOnline: boolean;
   darkMode: boolean;
   onToggleDarkMode: () => void;
 }
 
-interface AuthorStats {
-  totalDocuments: number;
-  offlineDocuments: number;
-  collaborativeDocuments: number;
-  totalWords: number;
-  publishedCount: number;
-  totalViews: number;
-  totalLikes: number;
-  totalSaves: number;
-  totalComments: number;
-  followersCount: number;
-}
-
 export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
   authToken,
   currentUser,
+  documents,
   isOnline,
   darkMode,
   onToggleDarkMode,
@@ -82,97 +84,102 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     defaultReason?: ReportReason;
   } | null>(null);
 
-  const loadFeed = useCallback(async () => {
-    if (section === 'stats') return;
-    setLoading(true);
-    try {
-      const qs = new URLSearchParams({
-        section: section === 'saved' ? 'saved' : section,
-        q: searchQuery.trim(),
-      });
-
-      const result = await safeFetchJson<{posts?: CommunityPost[]}>(
-        `/api/community/feed?${qs.toString()}`,
-        {
-          headers: {Authorization: `Bearer ${authToken}`},
+  const loadFeed = useCallback(
+    async (options?: {silent?: boolean}) => {
+      if (section === 'stats') return;
+      if (!options?.silent) {
+        setLoading(true);
+      }
+      try {
+        const result = await listSharedWorksByCategory({
+          authToken,
+          currentUser,
+          category: section === 'saved' ? 'saved' : section,
+          query: searchQuery,
+          isOnline,
+        });
+        if (result.category !== 'folders' && result.category !== 'library') {
+          setPosts(result.posts);
         }
-      );
-
-      if (result.ok && Array.isArray(result.data?.posts)) {
-        setPosts(result.data.posts);
-        try {
-          window.localStorage.setItem(
-            'escritosia_local_community_posts',
-            JSON.stringify(result.data.posts)
-          );
-        } catch {
-          // Ignore
-        }
-      } else {
-        // Fallback to local community posts storage if offline or 404 on Vercel
-        try {
-          const raw = window.localStorage.getItem('escritosia_local_community_posts');
-          if (raw) {
-            let localPosts: CommunityPost[] = JSON.parse(raw);
-            if (section === 'saved') {
-              localPosts = localPosts.filter((p) => p.savedByMe);
-            } else if (section === 'muro') {
-              localPosts = localPosts.filter((p) => p.destination === 'muro');
-            } else if (section === 'rincon') {
-              localPosts = localPosts.filter((p) => p.destination === 'rincon');
-            }
-            if (searchQuery.trim()) {
-              const q = searchQuery.trim().toLowerCase();
-              localPosts = localPosts.filter(
-                (p) => p.title.toLowerCase().includes(q) || p.authorName.toLowerCase().includes(q)
-              );
-            }
-            setPosts(localPosts);
-          }
-        } catch {
-          // Ignore
+      } finally {
+        if (!options?.silent) {
+          setLoading(false);
         }
       }
-    } finally {
-      setLoading(false);
-    }
-  }, [authToken, section, searchQuery]);
+    },
+    [authToken, currentUser, section, searchQuery, isOnline]
+  );
 
   const loadStats = useCallback(async () => {
-    const result = await safeFetchJson<{stats?: AuthorStats}>('/api/community/stats', {
-      headers: {Authorization: `Bearer ${authToken}`},
+    const nextStats = await fetchAuthorStatsShared({
+      authToken,
+      currentUser,
+      documents,
+      isOnline,
     });
-    if (result.ok && result.data?.stats) {
-      setStats(result.data.stats);
-    }
-  }, [authToken]);
+    setStats(nextStats);
+  }, [authToken, currentUser, documents, isOnline]);
 
   useEffect(() => {
     if (section === 'stats') void loadStats();
     else void loadFeed();
   }, [section, loadFeed, loadStats]);
 
+  // Refresco automático ante eventos entre pestañas, retorno de foco o actualización periódica
+  useEffect(() => {
+    const triggerSilentRefresh = () => {
+      if (section === 'stats') void loadStats();
+      else void loadFeed({silent: true});
+    };
+
+    const unsubscribe = subscribeSharedUpdates((event) => {
+      if (event.type === 'posts_updated') {
+        triggerSilentRefresh();
+      }
+    });
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerSilentRefresh();
+      }
+    };
+
+    window.addEventListener('focus', triggerSilentRefresh);
+    window.addEventListener('online', triggerSilentRefresh);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    const intervalId = isOnline
+      ? window.setInterval(triggerSilentRefresh, 15000)
+      : null;
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener('focus', triggerSilentRefresh);
+      window.removeEventListener('online', triggerSilentRefresh);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (intervalId !== null) window.clearInterval(intervalId);
+    };
+  }, [section, isOnline, loadFeed, loadStats]);
+
   const openPostDetail = async (post: CommunityPost) => {
     setSelectedPost(post);
     setCommentError(null);
-    if (!isOnline || post.ageRestrictedForViewer) return;
-    const result = await safeFetchJson<{post?: CommunityPost; comments?: CommunityComment[]}>(
-      `/api/community/posts/${post.id}`,
-      {
-        headers: {Authorization: `Bearer ${authToken}`},
-      }
-    );
-    if (result.ok && result.data?.post) {
-      setSelectedPost(result.data.post);
-      if (Array.isArray(result.data.comments)) {
-        setComments(result.data.comments);
-      }
-      setPosts((prev) => prev.map((p) => (p.id === result.data!.post!.id ? result.data!.post! : p)));
+    if (post.ageRestrictedForViewer) return;
+    const detail = await fetchCommunityPostDetailShared({
+      authToken,
+      postId: post.id,
+      isOnline,
+    });
+    if (detail.post) {
+      setSelectedPost(detail.post);
+      setPosts((prev) => prev.map((p) => (p.id === detail.post!.id ? detail.post! : p)));
+    }
+    if (Array.isArray(detail.comments)) {
+      setComments(detail.comments);
     }
   };
 
   const handleToggleLike = async (postId: string) => {
-    // Optimistic toggle locally first
     setPosts((prev) =>
       prev.map((p) =>
         p.id === postId
@@ -194,19 +201,19 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
         : prev
     );
 
-    const result = await safeFetchJson<{post?: CommunityPost}>(`/api/community/posts/${postId}/like`, {
-      method: 'POST',
-      headers: {Authorization: `Bearer ${authToken}`},
+    const updatedPost = await toggleLikeShared({
+      authToken,
+      currentUser,
+      postId,
+      isOnline,
     });
-    if (result.ok && result.data?.post) {
-      const serverPost = result.data.post;
-      setPosts((prev) => prev.map((p) => (p.id === postId ? serverPost : p)));
-      if (selectedPost?.id === postId) setSelectedPost(serverPost);
+    if (updatedPost) {
+      setPosts((prev) => prev.map((p) => (p.id === postId ? updatedPost : p)));
+      setSelectedPost((prev) => (prev && prev.id === postId ? updatedPost : prev));
     }
   };
 
   const handleToggleSave = async (postId: string) => {
-    // Optimistic toggle locally first
     setPosts((prev) =>
       prev.map((p) =>
         p.id === postId
@@ -228,14 +235,20 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
         : prev
     );
 
-    const result = await safeFetchJson<{post?: CommunityPost}>(`/api/community/posts/${postId}/save`, {
-      method: 'POST',
-      headers: {Authorization: `Bearer ${authToken}`},
+    const updatedPost = await toggleSaveShared({
+      authToken,
+      currentUser,
+      postId,
+      isOnline,
     });
-    if (result.ok && result.data?.post) {
-      const serverPost = result.data.post;
-      setPosts((prev) => prev.map((p) => (p.id === postId ? serverPost : p)));
-      if (selectedPost?.id === postId) setSelectedPost(serverPost);
+    if (updatedPost) {
+      setPosts((prev) => {
+        if (section === 'saved' && !updatedPost.savedByMe) {
+          return prev.filter((p) => p.id !== postId);
+        }
+        return prev.map((p) => (p.id === postId ? updatedPost : p));
+      });
+      setSelectedPost((prev) => (prev && prev.id === postId ? updatedPost : prev));
     }
   };
 
@@ -245,40 +258,26 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     setCommentError(null);
     setPostingComment(true);
     try {
-      const newLocalComment: CommunityComment = {
-        id: `com-local-${Date.now()}`,
+      const trimmed = commentText.trim();
+      const {comment} = await addCommentShared({
+        authToken,
+        currentUser,
         postId: selectedPost.id,
-        authorUserId: currentUser.id,
-        authorName: currentUser.authorName,
-        content: commentText.trim(),
-        createdAt: new Date().toISOString(),
-        moderationStatus: 'ok',
-      };
-
-      setComments((prev) => [...prev, newLocalComment]);
+        content: trimmed,
+        isOnline,
+      });
+      setComments((prev) => [...prev, comment]);
       setCommentText('');
       setPosts((prev) =>
         prev.map((p) =>
           p.id === selectedPost.id ? {...p, commentsCount: p.commentsCount + 1} : p
         )
       );
-
-      const result = await safeFetchJson<{comment?: CommunityComment}>(
-        `/api/community/posts/${selectedPost.id}/comments`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${authToken}`,
-          },
-          body: JSON.stringify({content: newLocalComment.content}),
-        }
+      setSelectedPost((prev) =>
+        prev && prev.id === selectedPost.id
+          ? {...prev, commentsCount: prev.commentsCount + 1}
+          : prev
       );
-      if (result.ok && result.data?.comment) {
-        setComments((prev) =>
-          prev.map((c) => (c.id === newLocalComment.id ? result.data!.comment! : c))
-        );
-      }
     } catch (err) {
       setCommentError(err instanceof Error ? err.message : 'Error al comentar.');
     } finally {
@@ -287,37 +286,33 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
   };
 
   const openAuthorProfile = async (userId: string) => {
-    const result = await safeFetchJson<{profile?: PublicAuthorProfile}>(
-      `/api/community/profiles/${userId}`,
-      {
-        headers: {Authorization: `Bearer ${authToken}`},
-      }
-    );
-    if (result.ok && result.data?.profile) {
-      setProfileModal(result.data.profile);
+    const profile = await fetchAuthorProfileShared({
+      authToken,
+      targetUserId: userId,
+      currentUser,
+      isOnline,
+    });
+    if (profile) {
+      setProfileModal(profile);
     }
   };
 
   const handleFollowToggle = async (targetUserId: string) => {
-    const result = await safeFetchJson<{isFollowing?: boolean}>(
-      `/api/community/follow/${targetUserId}`,
-      {
-        method: 'POST',
-        headers: {Authorization: `Bearer ${authToken}`},
-      }
+    const {isFollowing} = await toggleFollowShared({
+      authToken,
+      currentUser,
+      targetUserId,
+      isOnline,
+    });
+    setProfileModal((prev) =>
+      prev
+        ? {
+            ...prev,
+            isFollowing,
+            followersCount: Math.max(0, prev.followersCount + (isFollowing ? 1 : -1)),
+          }
+        : null
     );
-    if (result.ok && typeof result.data?.isFollowing === 'boolean') {
-      const isFollowing = result.data.isFollowing;
-      setProfileModal((prev) =>
-        prev
-          ? {
-              ...prev,
-              isFollowing,
-              followersCount: prev.followersCount + (isFollowing ? 1 : -1),
-            }
-          : null
-      );
-    }
   };
 
   const handleBlockOrMute = async (
@@ -346,7 +341,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     );
     if (enable) {
       setSelectedPost(null);
-      void loadFeed();
+      void loadFeed({silent: true});
     }
   };
 

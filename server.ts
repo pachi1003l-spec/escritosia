@@ -45,6 +45,8 @@ import {
   getCommunityPostDetail,
   getModerationDashboardData,
   getPublicAuthorProfile,
+  getPublicFolders,
+  getPublicLibraryAssets,
   getUserPrivacyRequests,
   getUserSafetyInbox,
   listAdminServerCodes,
@@ -60,6 +62,8 @@ import {
   retryNotificationDelivery,
   revokeAdminServerCode,
   revokeSanctionByAdmin,
+  setFolderVisibility,
+  setLibraryImageVisibility,
   submitAppeal,
   toggleBlockUser,
   toggleFollowAuthor,
@@ -879,6 +883,44 @@ app.post('/api/community/follow/:userId', requireAuth, async (req: Authenticated
 app.get('/api/community/stats', requireAuth, (req: AuthenticatedRequest, res) => {
   try {
     res.json({stats: getAuthorPersonalStats(req.authUser!.uid)});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+// Public Folders / Collections & Public Shared Library
+app.get('/api/community/folders', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const query = typeof req.query.q === 'string' ? req.query.q : '';
+    res.json({collections: getPublicFolders(req.authUser!.uid, query)});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.put('/api/folders/:folderId/visibility', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const visibility = req.body?.visibility === 'public' ? 'public' : 'private';
+    const folder = setFolderVisibility(req.authUser!.uid, String(req.params.folderId), visibility);
+    res.json({folder});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.get('/api/community/library', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    res.json({assets: getPublicLibraryAssets(req.authUser!.uid)});
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.put('/api/library/images/:imageId/visibility', requireAuth, (req: AuthenticatedRequest, res) => {
+  try {
+    const visibility = req.body?.visibility === 'public' ? 'public' : 'private';
+    const image = setLibraryImageVisibility(req.authUser!.uid, String(req.params.imageId), visibility);
+    res.json({image});
   } catch (err) {
     sendError(res, err);
   }
