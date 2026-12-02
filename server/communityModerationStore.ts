@@ -12,6 +12,7 @@ import type {
   DocumentVisibility,
   LegalDocumentId,
   LegalDocumentRecord,
+  LiteraryCategory,
   LiteraryDocument,
   ModerationAppeal,
   ModerationReport,
@@ -136,6 +137,7 @@ function formatPostForViewer(
     content: restricted ? '' : post.content,
     coverImageUrl: post.coverImageUrl,
     destination: post.destination,
+    literaryCategory: post.literaryCategory ?? 'Escrito',
     visibility: post.visibility,
     commentPolicy: post.commentPolicy,
     ageRating: post.ageRating,
@@ -666,6 +668,7 @@ export function publishDocumentToCommunity(params: {
   userId: string;
   docId: string;
   destination: 'muro' | 'rincon' | 'none';
+  literaryCategory?: LiteraryCategory;
   visibility: DocumentVisibility;
   commentPolicy: CommentPolicy;
   ageRating: AgeRating;
@@ -738,6 +741,8 @@ export function publishDocumentToCommunity(params: {
     ? db.publications.findIndex((p) => p.id === doc.publishedPostId)
     : -1;
 
+  const literaryCategory: LiteraryCategory = params.literaryCategory ?? doc.literaryCategory ?? 'Escrito';
+
   if (existingPostIdx === -1) {
     const newPostId = `post-${crypto.randomUUID().slice(0, 10)}`;
     const newPost: StoredCommunityPost = {
@@ -755,6 +760,7 @@ export function publishDocumentToCommunity(params: {
       content: doc.content,
       coverImageUrl: cover?.url ?? null,
       destination: effectiveDestination,
+      literaryCategory,
       visibility: postVisibility,
       commentPolicy: params.commentPolicy,
       ageRating: params.ageRating,
@@ -777,6 +783,7 @@ export function publishDocumentToCommunity(params: {
       ownerAuthorName: user.authorName,
       visibility: effectiveVisibility,
       publishDestination: effectiveDestination,
+      literaryCategory,
       commentPolicy: params.commentPolicy,
       ageRating: params.ageRating,
       contentWarnings: params.contentWarnings,
@@ -804,6 +811,7 @@ export function publishDocumentToCommunity(params: {
       content: doc.content,
       coverImageUrl: cover?.url ?? null,
       destination: effectiveDestination,
+      literaryCategory,
       visibility: postVisibility,
       commentPolicy: params.commentPolicy,
       ageRating: params.ageRating,
@@ -817,6 +825,7 @@ export function publishDocumentToCommunity(params: {
       ...doc,
       visibility: effectiveVisibility,
       publishDestination: effectiveDestination,
+      literaryCategory,
       commentPolicy: params.commentPolicy,
       ageRating: params.ageRating,
       contentWarnings: params.contentWarnings,

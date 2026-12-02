@@ -1,4 +1,4 @@
-import {Eye, EyeOff, Lock, Moon, Scale, ShieldCheck, Sun, WifiOff} from 'lucide-react';
+import {Compass, Eye, EyeOff, Lock, Moon, Scale, ShieldCheck, Sun, WifiOff} from 'lucide-react';
 import React, {useState} from 'react';
 import {
   authenticateWithGoogle,
@@ -8,7 +8,9 @@ import {
   obtainGoogleCredentialFromGIS,
   registerWithEmailPassword,
   requestPasswordReset,
+  signInWithSupabaseGoogleOAuth,
 } from '../services/authService';
+import {isSupabaseConfigured} from '../services/supabaseClient';
 import type {AgeBracket, AuthUser, LegalDocumentId} from '../types/escritosia';
 import {AppIcon, AppLogotype} from './BrandAssets';
 import {LegalCenterView} from './LegalCenterView';
@@ -22,6 +24,7 @@ interface AuthGateProps {
   darkMode: boolean;
   onToggleDarkMode: () => void;
   onAuthenticated: (session: {token: string; user: AuthUser}) => void;
+  onOpenExplore?: () => void;
 }
 
 const GoogleLogoIcon: React.FC<{className?: string}> = ({className = 'w-4 h-4'}) => (
@@ -50,6 +53,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   darkMode,
   onToggleDarkMode,
   onAuthenticated,
+  onOpenExplore,
 }) => {
   const [mode, setMode] = useState<'register' | 'login'>('register');
   const [authorName, setAuthorName] = useState('');
@@ -163,6 +167,20 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
 
     if (!GOOGLE_CLIENT_ID && !isGoogleClientConfigured()) {
+      if (isSupabaseConfigured()) {
+        setGoogleLoading(true);
+        try {
+          await signInWithSupabaseGoogleOAuth();
+        } catch (err) {
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : 'No se pudo iniciar sesión con Google en Supabase.'
+          );
+          setGoogleLoading(false);
+        }
+        return;
+      }
       setGooglePreviewEmail(email.trim());
       setGooglePreviewName(authorName.trim());
       setGooglePreviewError(null);
@@ -229,6 +247,16 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           </span>
         </div>
         <div className="flex items-center gap-2.5">
+          {onOpenExplore && (
+            <button
+              type="button"
+              onClick={onOpenExplore}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#1E40AF]/40 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 text-[#1E40AF] dark:text-blue-300 hover:bg-blue-100/70 dark:hover:bg-blue-900/40 transition"
+            >
+              <Compass className="w-3.5 h-3.5" />
+              <span>Explorar / Lecturas Públicas</span>
+            </button>
+          )}
           <PWAInstallButton variant="header" />
           <button
             type="button"
@@ -685,6 +713,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     const result = await requestPasswordReset(emailTrim);
                     setRecoveryMsg(result.message);
                     setRecoveryPreviewCode(result.previewCode ?? null);
+                    if (result.mode === 'server' && isSupabaseConfigured() && !result.previewCode) {
+                      // Supabase sends a recovery link directly to the user's email
+                      return;
+                    }
                     setRecoveryStep('code');
                   } catch (err) {
                     setRecoveryError(
@@ -699,7 +731,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 className="space-y-3"
               >
                 <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                  Introduce el correo electrónico asociado a tu cuenta de ESCRITOSIA. Te enviaremos un código de verificación para restablecer tu contraseña.
+                  Introduce el correo electrónico asociado a tu cuenta de ESCRITOSIA. Te enviaremos un enlace o código de verificación para restablecer tu contraseña.
                 </p>
                 <div>
                   <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
@@ -714,6 +746,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#F2E9D8] dark:bg-zinc-950 px-3 py-2 text-sm text-[#18181B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
                   />
                 </div>
+                {recoveryMsg && (
+                  <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium">
+                    {recoveryMsg}
+                  </p>
+                )}
                 {recoveryError && (
                   <p className="text-xs text-rose-700 dark:text-rose-400 font-medium">
                     {recoveryError}
@@ -724,7 +761,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   disabled={recoverySubmitting}
                   className="w-full py-2.5 px-4 rounded-lg bg-[#18181B] dark:bg-[#F4F3EE] dark:text-[#18181B] text-white text-xs font-medium hover:opacity-90 disabled:opacity-50 transition"
                 >
-                  {recoverySubmitting ? 'Enviando solicitud...' : 'Enviar código de verificación'}
+                  {recoverySubmitting ? 'Enviando solicitud...' : 'Enviar recuperación'}
                 </button>
               </form>
             )}

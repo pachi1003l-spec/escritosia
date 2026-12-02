@@ -7,6 +7,7 @@ import {AppIcon} from './components/BrandAssets';
 import {CommunityHubView} from './components/CommunityHubView';
 import {ConflictResolverModal} from './components/ConflictResolverModal';
 import {EditorWorkspace} from './components/EditorWorkspace';
+import {ExplorePublicView} from './components/ExplorePublicView';
 import {FoldersView} from './components/FoldersView';
 import {LibraryView} from './components/LibraryView';
 import {PWAInstallButton} from './components/PWAInstallButton';
@@ -14,14 +15,20 @@ import {QuoteCardModal} from './components/QuoteCardModal';
 import {useOnlineStatus} from './hooks/usePWAInstall';
 import {localDb} from './services/localDb';
 import {
+  getActiveSupabaseSession,
+  signOutFromSupabase,
+} from './services/authService';
+import {getSupabaseClient, isSupabaseConfigured} from './services/supabaseClient';
+import {
   removePublicAssetFromSharedCloud,
   removePublicFolderFromSharedCloud,
   removePublishedDocFromSharedCloud,
   setFolderVisibilityShared,
   setLibraryImageVisibilityShared,
+  syncEditedPublishedDocInBrowserCache,
 } from './services/sharedCloudService';
 import {fetchInitialState, runSynchronization} from './services/syncEngine';
-import {safeFetchJson} from './utils/apiClient';
+import {isBackendAvailable, safeFetchJson} from './utils/apiClient';
 import type {
   AccountProfile,
   AuthUser,
@@ -31,7 +38,18 @@ import type {
   LiteraryDocument,
 } from './types/escritosia';
 
-type AppTab = 'editor' | 'community' | 'folders' | 'library' | 'sync';
+type AppTab = 'editor' | 'explore' | 'community' | 'folders' | 'library' | 'sync';
+
+function getInitialDeepLinkPostId(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get('escrito');
+    return id && id.trim() ? id.trim() : null;
+  } catch {
+    return null;
+  }
+}
 
 function getInitialDarkMode(): boolean {
   if (typeof window === 'undefined') return false;
@@ -77,10 +95,34 @@ export default function App() {
     getInitialAuthSession
   );
 
-  const [activeTab, setActiveTab] = useState<AppTab>('editor');
+  const [exploreDeepLinkPostId, setExploreDeepLinkPostId] = useState<string | null>(
+    getInitialDeepLinkPostId
+  );
+  const [guestExploreMode, setGuestExploreMode] = useState<boolean>(() =>
+    Boolean(getInitialDeepLinkPostId())
+  );
+
+  const [activeTab, setActiveTab] = useState<AppTab>(() =>
+    getInitialDeepLinkPostId() ? 'explore' : 'editor'
+  );
   const [safetySubTab, setSafetySubTab] = useState<SafetySubTab>('sync');
   const [darkMode, setDarkMode] = useState<boolean>(getInitialDarkMode);
   const [loading, setLoading] = useState(false);
+
+  const clearExploreDeepLink = useCallback(() => {
+    setExploreDeepLinkPostId(null);
+    if (typeof window !== 'undefined') {
+      try {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('escrito')) {
+          url.searchParams.delete('escrito');
+          window.history.replaceState({}, '', url.toString());
+        }
+      } catch {
+        // Ignore history errors
+      }
+    }
+  }, []);
 
   const [account, setAccount] = useState<AccountProfile>({
     authorName: '',
@@ -133,6 +175,44 @@ export default function App() {
       // Ignore storage failures
     }
   }, [darkMode]);
+
+  // Restore and keep Supabase cloud auth session synchronized (including OAuth redirects)
+  useEffect(() => {
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    let mounted = true;
+    void getActiveSupabaseSession().then((active) => {
+      if (!mounted || !active) return;
+      setGuestExploreMode(false);
+      setAuthSession((prev) => {
+        if (prev && prev.user.id === active.user.id && prev.token === active.token) {
+          return prev;
+        }
+        return active;
+      });
+    });
+
+    const {data: authSub} = supabase.auth.onAuthStateChange((event, session) => {
+      if (!mounted) return;
+      if (event === 'SIGNED_OUT') {
+        setAuthSession(null);
+        return;
+      }
+      if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') && session) {
+        void getActiveSupabaseSession().then((active) => {
+          if (!mounted || !active) return;
+          setGuestExploreMode(false);
+          setAuthSession(active);
+        });
+      }
+    });
+
+    return () => {
+      mounted = false;
+      authSub.subscription.unsubscribe();
+    };
+  }, []);
 
   // Keep active user session mirrored in localStorage
   useEffect(() => {
@@ -248,22 +328,21 @@ export default function App() {
     async (explicitToken?: string) => {
       const token = explicitToken ?? authSession?.token;
       if (!token || !effectivelyOnline) return;
+      if (!(await isBackendAvailable())) return;
       try {
         const [meRes, sharedRes] = await Promise.all([
-          fetch('/api/auth/me', {headers: {Authorization: `Bearer ${token}`}}),
-          fetch('/api/collaborative/docs', {headers: {Authorization: `Bearer ${token}`}}),
+          safeFetchJson<{user?: AuthUser}>('/api/auth/me', {
+            headers: {Authorization: `Bearer ${token}`},
+          }),
+          safeFetchJson<{documents?: LiteraryDocument[]}>('/api/collaborative/docs', {
+            headers: {Authorization: `Bearer ${token}`},
+          }),
         ]);
-        if (meRes.ok && (meRes.headers.get('content-type') || '').includes('application/json')) {
-          const meData = (await meRes.json()) as {user?: AuthUser};
-          if (meData.user) {
-            setAuthSession((prev) => (prev ? {...prev, user: meData.user!} : prev));
-          }
+        if (meRes.ok && meRes.data?.user) {
+          setAuthSession((prev) => (prev ? {...prev, user: meRes.data!.user!} : prev));
         }
-        if (sharedRes.ok && (sharedRes.headers.get('content-type') || '').includes('application/json')) {
-          const sharedData = (await sharedRes.json()) as {documents?: LiteraryDocument[]};
-          if (Array.isArray(sharedData.documents)) {
-            setSharedDocs(sharedData.documents);
-          }
+        if (sharedRes.ok && Array.isArray(sharedRes.data?.documents)) {
+          setSharedDocs(sharedRes.data.documents);
         }
       } catch {
         // Ignore network errors while offline/reconnecting
@@ -381,13 +460,15 @@ export default function App() {
   const scheduleAutoSync = useCallback(() => {
     if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
     if (!effectivelyOnline || !authSession) return;
+    const delayMs = isSupabaseConfigured() ? 550 : 1200;
     syncTimerRef.current = setTimeout(() => {
       void performSync();
-    }, 1200);
+    }, delayMs);
   }, [effectivelyOnline, authSession, performSync]);
 
   const handleSignOut = async (purgeLocal: boolean) => {
     if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    await signOutFromSupabase();
     if (purgeLocal) {
       await localDb.purgePrivateLocalVault();
     }
@@ -419,12 +500,33 @@ export default function App() {
   };
 
   if (!authSession) {
+    if (guestExploreMode) {
+      return (
+        <ExplorePublicView
+          currentUser={null}
+          isOnline={effectivelyOnline}
+          darkMode={darkMode}
+          onToggleDarkMode={() => setDarkMode((d) => !d)}
+          initialPostId={exploreDeepLinkPostId}
+          onClearInitialPostId={clearExploreDeepLink}
+          onBackToAuth={() => {
+            clearExploreDeepLink();
+            setGuestExploreMode(false);
+          }}
+        />
+      );
+    }
+
     return (
       <AuthGate
         isOnline={browserOnline}
         darkMode={darkMode}
         onToggleDarkMode={() => setDarkMode((d) => !d)}
-        onAuthenticated={(session) => setAuthSession(session)}
+        onAuthenticated={(session) => {
+          setGuestExploreMode(false);
+          setAuthSession(session);
+        }}
+        onOpenExplore={() => setGuestExploreMode(true)}
       />
     );
   }
@@ -473,41 +575,40 @@ export default function App() {
   };
 
   const handleUpdateDoc = (docId: string, patch: Partial<LiteraryDocument>) => {
+    const targetDoc = documents.find((d) => d.id === docId);
+    if (!targetDoc) return;
+
     const now = new Date().toISOString();
-    let updatedDoc: LiteraryDocument | null = null;
+    const updatedDoc: LiteraryDocument = {
+      ...targetDoc,
+      ...patch,
+      localUpdatedAt: now,
+      lastEditedDevice: deviceName,
+      syncStatus: targetDoc.conflictRemote
+        ? 'conflict'
+        : effectivelyOnline
+          ? 'pending-sync'
+          : 'local-saved',
+    };
 
-    setDocuments((prev) =>
-      prev.map((doc) => {
-        if (doc.id !== docId) return doc;
-        updatedDoc = {
-          ...doc,
-          ...patch,
-          localUpdatedAt: now,
-          lastEditedDevice: deviceName,
-          syncStatus: doc.conflictRemote
-            ? 'conflict'
-            : effectivelyOnline
-              ? 'pending-sync'
-              : 'local-saved',
-        };
-        return updatedDoc;
+    setDocuments((prev) => prev.map((doc) => (doc.id === docId ? updatedDoc : doc)));
+
+    void localDb.saveDocument(updatedDoc);
+    const resolvedCoverUrl = updatedDoc.coverImageId
+      ? images.find((img) => img.id === updatedDoc.coverImageId)?.url ?? null
+      : null;
+    syncEditedPublishedDocInBrowserCache(updatedDoc, authSession.user, resolvedCoverUrl);
+    void localDb
+      .enqueueMutation({
+        mutationId: crypto.randomUUID(),
+        entityType: 'document',
+        action: 'upsert',
+        entityId: docId,
+        payload: null,
+        queuedAt: now,
       })
-    );
-
-    if (updatedDoc) {
-      void localDb.saveDocument(updatedDoc);
-      void localDb
-        .enqueueMutation({
-          mutationId: crypto.randomUUID(),
-          entityType: 'document',
-          action: 'upsert',
-          entityId: docId,
-          payload: null,
-          queuedAt: now,
-        })
-        .then(refreshPendingCount);
-      scheduleAutoSync();
-    }
+      .then(refreshPendingCount);
+    scheduleAutoSync();
   };
 
   const handleDeleteDoc = async (docId: string) => {
@@ -1028,7 +1129,10 @@ export default function App() {
     }
     const synced: LiteraryDocument = {
       ...serverDoc,
-      syncStatus: 'synced',
+      syncStatus:
+        serverDoc.syncStatus === 'local-saved' && !(isSupabaseConfigured() && effectivelyOnline)
+          ? 'local-saved'
+          : 'synced',
       conflictRemote: null,
       syncError: null,
     };
@@ -1110,6 +1214,7 @@ export default function App() {
           {(
             [
               {id: 'editor', label: 'Escritos'},
+              {id: 'explore', label: 'Explorar / Lecturas Públicas'},
               {id: 'community', label: 'Muro'},
               {id: 'folders', label: 'Carpetas'},
               {id: 'library', label: 'Biblioteca'},
@@ -1259,6 +1364,18 @@ export default function App() {
               }}
               onRetrySync={() => performSync()}
               onSignOut={() => handleSignOut(false)}
+            />
+          )}
+
+          {activeTab === 'explore' && (
+            <ExplorePublicView
+              authToken={authSession.token}
+              currentUser={authSession.user}
+              isOnline={effectivelyOnline}
+              darkMode={darkMode}
+              onToggleDarkMode={() => setDarkMode((d) => !d)}
+              initialPostId={exploreDeepLinkPostId}
+              onClearInitialPostId={clearExploreDeepLink}
             />
           )}
 

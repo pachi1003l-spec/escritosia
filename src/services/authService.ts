@@ -1,13 +1,17 @@
+import type {User as SupabaseUser} from '@supabase/supabase-js';
 import type {
   AdminServerCodeRecord,
   AdminServerCodeStatus,
   AgeBracket,
   AuthUser,
   LegalDocumentId,
+  NotificationPreferences,
+  PolicyConsentRecord,
   PrivacySettings,
   UserRole,
 } from '../types/escritosia';
-import {safeFetchJson} from '../utils/apiClient';
+import {isBackendAvailable, safeFetchJson} from '../utils/apiClient';
+import {getSupabaseClient, isSupabaseConfigured} from './supabaseClient';
 
 export interface AuthSession {
   token: string;
@@ -220,30 +224,267 @@ function syncUpdatedUserInStorage(updatedUser: AuthUser): void {
   }
 }
 
+interface SupabaseProfileRow {
+  id: string;
+  email?: string | null;
+  author_name?: string | null;
+  role?: string | null;
+  is_founder?: boolean | null;
+  age_bracket?: string | null;
+  is_minor?: boolean | null;
+  bio?: string | null;
+  privacy_settings?: Partial<PrivacySettings> | null;
+  notification_preferences?: Partial<NotificationPreferences> | null;
+  accepted_policies?: PolicyConsentRecord[] | null;
+}
+
+function mapSupabaseError(err: {message?: string} | null | undefined, fallback: string): string {
+  const msg = (err?.message || '').toLowerCase();
+  if (msg.includes('invalid login credentials')) {
+    return 'Correo electrónico o contraseña incorrectos.';
+  }
+  if (msg.includes('email not confirmed')) {
+    return 'Debes confirmar tu correo electrónico desde el enlace enviado por Supabase antes de iniciar sesión.';
+  }
+  if (msg.includes('user already registered') || msg.includes('already been registered')) {
+    return 'Ya existe una cuenta registrada con ese correo electrónico.';
+  }
+  if (msg.includes('password should be at least')) {
+    return 'La contraseña debe tener al menos 8 caracteres.';
+  }
+  if (msg.includes('rate limit')) {
+    return 'Demasiados intentos en pocos segundos. Espera un momento e intenta nuevamente.';
+  }
+  return err?.message || fallback;
+}
+
+function mapSupabaseUserToAuthUser(
+  sbUser: SupabaseUser,
+  profileRow?: SupabaseProfileRow | null,
+  extras?: {authorName?: string; ageBracket?: AgeBracket; acceptedPolicyIds?: LegalDocumentId[]}
+): AuthUser {
+  const meta = (sbUser.user_metadata ?? {}) as Record<string, unknown>;
+  const rawAge =
+    profileRow?.age_bracket ||
+    (typeof meta.age_bracket === 'string' ? meta.age_bracket : undefined) ||
+    extras?.ageBracket ||
+    'adult';
+  const ageBracket: AgeBracket =
+    rawAge === 'teen-16-17' || rawAge === 'minor-13-15' || rawAge === 'under-13'
+      ? rawAge
+      : 'adult';
+  const isMinor = ageBracket !== 'adult';
+  const email = (sbUser.email || profileRow?.email || '').trim().toLowerCase();
+  const authorName =
+    (profileRow?.author_name || '').trim() ||
+    (typeof meta.author_name === 'string' ? meta.author_name.trim() : '') ||
+    (extras?.authorName || '').trim() ||
+    email.split('@')[0] ||
+    'Escritor/a';
+
+  const defaultPrivacy = createDefaultPrivacyForBracket(ageBracket);
+  const privacySettings: PrivacySettings = {
+    ...defaultPrivacy,
+    ...(profileRow?.privacy_settings ?? {}),
+  };
+  const defaultNotifs: NotificationPreferences = {
+    likes: true,
+    comments: true,
+    newFollowers: true,
+    collabInvites: true,
+    workActivity: true,
+    platformUpdates: true,
+    channels: {inApp: true, email: true, push: false},
+  };
+  const notificationPreferences: NotificationPreferences = {
+    ...defaultNotifs,
+    ...(profileRow?.notification_preferences ?? {}),
+    channels: {
+      ...defaultNotifs.channels,
+      ...(profileRow?.notification_preferences?.channels ?? {}),
+    },
+  };
+
+  const nowIso = new Date().toISOString();
+  const policyIds =
+    extras?.acceptedPolicyIds && extras.acceptedPolicyIds.length > 0
+      ? extras.acceptedPolicyIds
+      : Array.isArray(meta.accepted_policy_ids)
+        ? (meta.accepted_policy_ids as LegalDocumentId[])
+        : (['terms', 'privacy'] as LegalDocumentId[]);
+  const acceptedPolicies: PolicyConsentRecord[] =
+    Array.isArray(profileRow?.accepted_policies) && profileRow.accepted_policies.length > 0
+      ? profileRow.accepted_policies
+      : policyIds.map((docId) => ({docId, version: '1.0.0', acceptedAt: nowIso}));
+
+  const providers = Array.isArray(sbUser.app_metadata?.providers)
+    ? (sbUser.app_metadata.providers as string[])
+    : [];
+  const googleLinked =
+    sbUser.app_metadata?.provider === 'google' || providers.includes('google');
+
+  const role: UserRole =
+    profileRow?.role === 'admin' || profileRow?.role === 'moderator'
+      ? profileRow.role
+      : 'user';
+
+  return applyFounderRoleIfEligible({
+    id: sbUser.id,
+    authorName,
+    email,
+    role,
+    isFounder: Boolean(profileRow?.is_founder),
+    ageBracket,
+    isMinor,
+    accountStatus: 'active',
+    suspendedUntil: null,
+    suspensionReason: null,
+    bio: profileRow?.bio ?? '',
+    privacySettings,
+    notificationPreferences,
+    acceptedPolicies,
+    pendingPolicyUpdates: [],
+    unreadNotificationsCount: 0,
+    googleLinked,
+    googleEmail: googleLinked ? email : null,
+    hasPassword: providers.length === 0 || providers.includes('email'),
+  });
+}
+
+async function ensureSupabaseProfile(
+  sbUser: SupabaseUser,
+  extras?: {authorName?: string; ageBracket?: AgeBracket; acceptedPolicyIds?: LegalDocumentId[]}
+): Promise<AuthUser> {
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return mapSupabaseUserToAuthUser(sbUser, null, extras);
+  }
+
+  let existing: SupabaseProfileRow | null = null;
+  try {
+    const {data} = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', sbUser.id)
+      .maybeSingle();
+    if (data) existing = data as SupabaseProfileRow;
+  } catch {
+    // Table might not exist yet if user hasn't run SQL
+  }
+
+  const mapped = mapSupabaseUserToAuthUser(sbUser, existing, extras);
+
+  try {
+    await supabase.from('profiles').upsert(
+      {
+        id: mapped.id,
+        email: mapped.email,
+        author_name: mapped.authorName,
+        role: mapped.role,
+        is_founder: Boolean(mapped.isFounder),
+        age_bracket: mapped.ageBracket,
+        is_minor: mapped.isMinor,
+        bio: mapped.bio,
+        privacy_settings: mapped.privacySettings,
+        notification_preferences: mapped.notificationPreferences,
+        accepted_policies: mapped.acceptedPolicies,
+        updated_at: new Date().toISOString(),
+      },
+      {onConflict: 'id'}
+    );
+  } catch {
+    // Keep session functional even before SQL trigger/table setup
+  }
+
+  return mapped;
+}
+
+export async function getActiveSupabaseSession(): Promise<AuthSession | null> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return null;
+  try {
+    const {data, error} = await supabase.auth.getSession();
+    if (error || !data.session?.user) return null;
+    const user = await ensureSupabaseProfile(data.session.user);
+    return {
+      token: data.session.access_token,
+      user,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function signInWithSupabaseGoogleOAuth(): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    throw new Error('Supabase no está configurado en las variables de entorno.');
+  }
+  const {error} = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+    },
+  });
+  if (error) {
+    throw new Error(mapSupabaseError(error, 'No se pudo iniciar sesión con Google en Supabase.'));
+  }
+}
+
+export async function signOutFromSupabase(): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return;
+  try {
+    await supabase.auth.signOut();
+  } catch {
+    // Ignore signout errors
+  }
+}
+
 export async function loginWithEmailPassword(params: {
   email: string;
   password: string;
 }): Promise<AuthSession> {
   const normalizedEmail = params.email.trim().toLowerCase();
-  const res = await safeFetchJson<{token?: string; user?: AuthUser; error?: string}>(
-    '/api/auth/login',
-    {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({email: normalizedEmail, password: params.password}),
+
+  if (await isBackendAvailable()) {
+    const res = await safeFetchJson<{token?: string; user?: AuthUser; error?: string}>(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({email: normalizedEmail, password: params.password}),
+      }
+    );
+
+    if (res.ok && res.data?.token && res.data?.user) {
+      mirrorServerUserLocally(res.data.user, params.password);
+      return {token: res.data.token, user: res.data.user};
     }
-  );
 
-  if (res.ok && res.data?.token && res.data?.user) {
-    mirrorServerUserLocally(res.data.user, params.password);
-    return {token: res.data.token, user: res.data.user};
+    if (!res.isHtmlFallback && res.status !== 404) {
+      throw new Error(res.error || 'Correo electrónico o contraseña incorrectos.');
+    }
   }
 
-  if (!res.isHtmlFallback && res.status !== 404) {
-    throw new Error(res.error || 'Correo electrónico o contraseña incorrectos.');
+  // Supabase Cloud Auth
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const {data, error} = await supabase.auth.signInWithPassword({
+      email: normalizedEmail,
+      password: params.password,
+    });
+    if (error || !data.user || !data.session) {
+      throw new Error(mapSupabaseError(error, 'Correo electrónico o contraseña incorrectos.'));
+    }
+    const user = await ensureSupabaseProfile(data.user);
+    return {
+      token: data.session.access_token,
+      user,
+    };
   }
 
-  // Fallback for static/offline deployments (e.g. Vercel static build without API backend)
+  // Fallback for static/offline deployments without Supabase configured
   const localUsers = getLocalUsers();
   const found = localUsers.find((u) => u.email.toLowerCase() === normalizedEmail);
   if (!found) {
@@ -282,30 +523,69 @@ export async function registerWithEmailPassword(params: {
   termsAccepted: boolean;
 }): Promise<AuthSession> {
   const normalizedEmail = params.email.trim().toLowerCase();
-  const res = await safeFetchJson<{token?: string; user?: AuthUser; error?: string}>(
-    '/api/auth/register',
-    {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        authorName: params.authorName.trim(),
-        email: normalizedEmail,
-        password: params.password,
-        privacyAccepted: params.privacyAccepted,
-        termsAccepted: params.termsAccepted,
-        ageBracket: params.ageBracket,
-        acceptedPolicyIds: params.acceptedPolicyIds,
-      }),
-    }
-  );
 
-  if (res.ok && res.data?.token && res.data?.user) {
-    mirrorServerUserLocally(res.data.user, params.password);
-    return {token: res.data.token, user: res.data.user};
+  if (await isBackendAvailable()) {
+    const res = await safeFetchJson<{token?: string; user?: AuthUser; error?: string}>(
+      '/api/auth/register',
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          authorName: params.authorName.trim(),
+          email: normalizedEmail,
+          password: params.password,
+          privacyAccepted: params.privacyAccepted,
+          termsAccepted: params.termsAccepted,
+          ageBracket: params.ageBracket,
+          acceptedPolicyIds: params.acceptedPolicyIds,
+        }),
+      }
+    );
+
+    if (res.ok && res.data?.token && res.data?.user) {
+      mirrorServerUserLocally(res.data.user, params.password);
+      return {token: res.data.token, user: res.data.user};
+    }
+
+    if (!res.isHtmlFallback && res.status !== 404) {
+      throw new Error(res.error || 'No se pudo crear la cuenta.');
+    }
   }
 
-  if (!res.isHtmlFallback && res.status !== 404) {
-    throw new Error(res.error || 'No se pudo crear la cuenta.');
+  // Supabase Cloud Auth
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const {data, error} = await supabase.auth.signUp({
+      email: normalizedEmail,
+      password: params.password,
+      options: {
+        data: {
+          author_name: params.authorName.trim(),
+          age_bracket: params.ageBracket,
+          accepted_policy_ids: params.acceptedPolicyIds,
+        },
+      },
+    });
+    if (error) {
+      throw new Error(mapSupabaseError(error, 'No se pudo registrar la cuenta en Supabase.'));
+    }
+    if (!data.user) {
+      throw new Error('No se pudo completar el registro en Supabase.');
+    }
+    if (!data.session) {
+      throw new Error(
+        'Cuenta creada en la nube. Revisa tu correo para confirmar tu dirección antes de iniciar sesión.'
+      );
+    }
+    const user = await ensureSupabaseProfile(data.user, {
+      authorName: params.authorName.trim(),
+      ageBracket: params.ageBracket,
+      acceptedPolicyIds: params.acceptedPolicyIds,
+    });
+    return {
+      token: data.session.access_token,
+      user,
+    };
   }
 
   const localUsers = getLocalUsers();
@@ -336,8 +616,7 @@ export async function registerWithEmailPassword(params: {
 
 /**
  * Password Recovery Service
- * Ready for external auth providers (Firebase Auth `sendPasswordResetEmail`,
- * Supabase Auth `resetPasswordForEmail`, or backend SMTP via `/api/auth/forgot-password`).
+ * Uses Express backend SMTP, Supabase Auth `resetPasswordForEmail`, or local preview fallback.
  */
 export async function requestPasswordReset(email: string): Promise<{
   mode: 'server' | 'local-preview';
@@ -345,28 +624,46 @@ export async function requestPasswordReset(email: string): Promise<{
   previewCode?: string;
 }> {
   const normalizedEmail = email.trim().toLowerCase();
-  const res = await safeFetchJson<{
-    ok?: boolean;
-    emailConfigured?: boolean;
-    message?: string;
-    error?: string;
-  }>('/api/auth/forgot-password', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({email: normalizedEmail}),
-  });
 
-  if (res.ok && res.data) {
+  if (await isBackendAvailable()) {
+    const res = await safeFetchJson<{
+      ok?: boolean;
+      emailConfigured?: boolean;
+      message?: string;
+      error?: string;
+    }>('/api/auth/forgot-password', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({email: normalizedEmail}),
+    });
+
+    if (res.ok && res.data) {
+      return {
+        mode: 'server',
+        message:
+          res.data.message ||
+          'Si el correo está registrado, enviamos un código de verificación para restablecer tu contraseña.',
+      };
+    }
+
+    if (!res.isHtmlFallback && res.status !== 404) {
+      throw new Error(res.error || 'No se pudo procesar la recuperación de contraseña.');
+    }
+  }
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const {error} = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
+      redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+    });
+    if (error) {
+      throw new Error(mapSupabaseError(error, 'No se pudo enviar el correo de recuperación.'));
+    }
     return {
       mode: 'server',
       message:
-        res.data.message ||
-        'Si el correo está registrado, enviamos un código de verificación para restablecer tu contraseña.',
+        'Si el correo está registrado, Supabase envió un enlace para restablecer tu contraseña.',
     };
-  }
-
-  if (!res.isHtmlFallback && res.status !== 404) {
-    throw new Error(res.error || 'No se pudo procesar la recuperación de contraseña.');
   }
 
   // Local/static deployment simulation (used when no backend/provider is connected)
@@ -769,26 +1066,36 @@ export async function setAccountPassword(params: {
     throw new Error('La contraseña debe tener al menos 8 caracteres.');
   }
 
-  const res = await safeFetchJson<{user?: AuthUser; error?: string}>(
-    '/api/account/set-password',
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${params.authToken}`,
-      },
-      body: JSON.stringify({newPassword: params.newPassword}),
-    }
-  );
+  if (await isBackendAvailable()) {
+    const res = await safeFetchJson<{user?: AuthUser; error?: string}>(
+      '/api/account/set-password',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${params.authToken}`,
+        },
+        body: JSON.stringify({newPassword: params.newPassword}),
+      }
+    );
 
-  if (res.ok && res.data?.user) {
-    mirrorServerUserLocally(res.data.user, params.newPassword);
-    syncUpdatedUserInStorage(res.data.user);
-    return res.data.user;
+    if (res.ok && res.data?.user) {
+      mirrorServerUserLocally(res.data.user, params.newPassword);
+      syncUpdatedUserInStorage(res.data.user);
+      return res.data.user;
+    }
+
+    if (!res.isHtmlFallback && res.status !== 404) {
+      throw new Error(res.error || 'No se pudo configurar la contraseña.');
+    }
   }
 
-  if (!res.isHtmlFallback && res.status !== 404) {
-    throw new Error(res.error || 'No se pudo configurar la contraseña.');
+  const supabase = getSupabaseClient();
+  if (supabase && isSupabaseConfigured()) {
+    const {error} = await supabase.auth.updateUser({password: params.newPassword});
+    if (error) {
+      throw new Error(mapSupabaseError(error, 'No se pudo actualizar la contraseña en Supabase.'));
+    }
   }
 
   const updatedUser: AuthUser = {

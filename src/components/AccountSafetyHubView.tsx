@@ -911,7 +911,7 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
                           <button
                             type="button"
                             onClick={async () => {
-                              await fetch('/api/safety/block', {
+                              await safeFetchJson('/api/safety/block', {
                                 method: 'POST',
                                 headers: {
                                   'Content-Type': 'application/json',
@@ -949,7 +949,7 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
                           <button
                             type="button"
                             onClick={async () => {
-                              await fetch('/api/safety/mute', {
+                              await safeFetchJson('/api/safety/mute', {
                                 method: 'POST',
                                 headers: {
                                   'Content-Type': 'application/json',
@@ -1260,7 +1260,7 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
                           <button
                             type="button"
                             onClick={async () => {
-                              await fetch(`/api/notifications/${n.id}/read`, {
+                              await safeFetchJson(`/api/notifications/${n.id}/read`, {
                                 method: 'POST',
                                 headers: {Authorization: `Bearer ${authToken}`},
                               });
@@ -1320,7 +1320,7 @@ export const AccountSafetyHubView: React.FC<AccountSafetyHubViewProps> = ({
                           <button
                             type="button"
                             onClick={async () => {
-                              await fetch(`/api/notifications/${n.id}/retry`, {
+                              await safeFetchJson(`/api/notifications/${n.id}/retry`, {
                                 method: 'POST',
                                 headers: {Authorization: `Bearer ${authToken}`},
                               });

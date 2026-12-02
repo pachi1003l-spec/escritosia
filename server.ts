@@ -782,13 +782,30 @@ app.get('/api/community/feed', requireAuth, (req: AuthenticatedRequest, res) => 
 
 app.post('/api/community/publish', requireAuth, (req: AuthenticatedRequest, res) => {
   try {
-    const {docId, destination, visibility, commentPolicy, ageRating, contentWarnings, archived} =
-      req.body ?? {};
+    const {
+      docId,
+      destination,
+      literaryCategory,
+      visibility,
+      commentPolicy,
+      ageRating,
+      contentWarnings,
+      archived,
+    } = req.body ?? {};
     if (typeof docId !== 'string') {
       res.status(400).json({error: 'Documento inválido.'});
       return;
     }
     const validDest = destination === 'muro' || destination === 'rincon' ? destination : 'none';
+    const validCategory =
+      literaryCategory === 'Poema' ||
+      literaryCategory === 'Reflexión' ||
+      literaryCategory === 'Cuento' ||
+      literaryCategory === 'Ensayo' ||
+      literaryCategory === 'Novela' ||
+      literaryCategory === 'Carta'
+        ? literaryCategory
+        : 'Escrito';
     const validVis: DocumentVisibility =
       visibility === 'public' || visibility === 'followers' || visibility === 'collaborators'
         ? visibility
@@ -805,6 +822,7 @@ app.post('/api/community/publish', requireAuth, (req: AuthenticatedRequest, res)
       userId: req.authUser!.uid,
       docId,
       destination: validDest,
+      literaryCategory: validCategory,
       visibility: validVis,
       commentPolicy: validCommentPolicy,
       ageRating: validAgeRating,

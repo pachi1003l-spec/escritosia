@@ -1,7 +1,10 @@
 import {
   AlertTriangle,
   BookOpen,
+  Check,
+  ChevronDown,
   Download,
+  EyeOff,
   Globe,
   HardDrive,
   History,
@@ -15,6 +18,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  Share2,
   Sun,
   Trash2,
   UserPlus,
@@ -33,13 +37,18 @@ import type {
   EmbeddedImage,
   Folder,
   LibraryImage,
+  LiteraryCategory,
   LiteraryDocument,
   PublishDestination,
 } from '../types/escritosia';
 import {PWAInstallButton} from './PWAInstallButton';
 import {SyncStatusLabel} from './SyncStatusLabel';
-import {publishDocumentToSharedCloud} from '../services/sharedCloudService';
-import {safeFetchJson} from '../utils/apiClient';
+import {
+  getPostShareUrl,
+  publishDocumentToSharedCloud,
+  updatePublishedPostInSharedCloud,
+} from '../services/sharedCloudService';
+import {isBackendAvailable, safeFetchJson} from '../utils/apiClient';
 
 const CONTENT_WARNING_OPTIONS: ContentWarningTag[] = [
   'Violencia',
@@ -52,6 +61,16 @@ const CONTENT_WARNING_OPTIONS: ContentWarningTag[] = [
   'Discriminación',
   'Muerte y duelo',
   'Terror y situaciones perturbadoras',
+];
+
+const LITERARY_CATEGORY_OPTIONS: LiteraryCategory[] = [
+  'Escrito',
+  'Poema',
+  'Reflexión',
+  'Cuento',
+  'Ensayo',
+  'Novela',
+  'Carta',
 ];
 
 interface EditorWorkspaceProps {
@@ -82,6 +101,7 @@ interface EditorWorkspaceProps {
         | 'backgroundImageId'
         | 'visibility'
         | 'publishDestination'
+        | 'literaryCategory'
         | 'commentPolicy'
         | 'ageRating'
         | 'contentWarnings'
@@ -147,6 +167,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   // Publish, Privacy & Collaborators drawer state
   const [showPublishPanel, setShowPublishPanel] = useState(false);
   const [pubDestination, setPubDestination] = useState<PublishDestination>('none');
+  const [pubCategory, setPubCategory] = useState<LiteraryCategory>('Escrito');
   const [pubVisibility, setPubVisibility] = useState<DocumentVisibility>('private');
   const [pubCommentPolicy, setPubCommentPolicy] = useState<CommentPolicy>('everyone');
   const [pubAgeRating, setPubAgeRating] = useState<AgeRating>('ATP');
@@ -154,6 +175,9 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   const [pubArchived, setPubArchived] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [publishFeedback, setPublishFeedback] = useState<string | null>(null);
+  const [showQuickPublishMenu, setShowQuickPublishMenu] = useState(false);
+  const [confirmDeleteInMenu, setConfirmDeleteInMenu] = useState(false);
+  const [quickShareFeedback, setQuickShareFeedback] = useState<string | null>(null);
 
   const [collabEmail, setCollabEmail] = useState('');
   const [collabRole, setCollabRole] = useState<'editor' | 'lector'>('editor');
@@ -181,12 +205,14 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       setSharedDraftContent(activeSharedDoc.content);
       setSharedMsg(null);
       setShowPublishPanel(false);
+      setShowQuickPublishMenu(false);
     }
   }, [activeSharedDoc]);
 
   useEffect(() => {
     if (!ownActiveDoc || activeSharedDoc) return;
     setPubDestination(ownActiveDoc.publishDestination ?? 'none');
+    setPubCategory(ownActiveDoc.literaryCategory ?? 'Escrito');
     setPubVisibility(
       ownActiveDoc.visibility ?? currentUser.privacySettings.defaultPostVisibility ?? 'private'
     );
@@ -198,6 +224,9 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     setPubArchived(Boolean(ownActiveDoc.archived));
     setPublishFeedback(null);
     setCollabFeedback(null);
+    setShowQuickPublishMenu(false);
+    setConfirmDeleteInMenu(false);
+    setQuickShareFeedback(null);
   }, [ownActiveDoc?.id, activeSharedDoc, currentUser.privacySettings]);
 
   const filteredDocs = useMemo(() => {
@@ -235,23 +264,191 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     );
   }, [activeSharedDoc, currentUser.id]);
 
+  const isActivelyPublished = Boolean(
+    ownActiveDoc &&
+      !ownActiveDoc.archived &&
+      ownActiveDoc.publishDestination &&
+      ownActiveDoc.publishDestination !== 'none' &&
+      (ownActiveDoc.visibility === 'public' || ownActiveDoc.visibility === 'followers')
+  );
+
+  const resolvedPublishedPostId = ownActiveDoc
+    ? ownActiveDoc.publishedPostId || `post-shared-${ownActiveDoc.id}`
+    : null;
+
+  const showTempQuickFeedback = (msg: string) => {
+    setQuickShareFeedback(msg);
+    window.setTimeout(() => {
+      setQuickShareFeedback((prev) => (prev === msg ? null : prev));
+    }, 2800);
+  };
+
+  const handleQuickPublish = async () => {
+    if (!ownActiveDoc) return;
+    setPublishing(true);
+    setPublishFeedback(null);
+    try {
+      const targetDest: PublishDestination =
+        ownActiveDoc.publishDestination && ownActiveDoc.publishDestination !== 'none'
+          ? ownActiveDoc.publishDestination
+          : pubDestination !== 'none'
+            ? pubDestination
+            : 'muro';
+      const targetVisibility: DocumentVisibility =
+        currentUser.ageBracket === 'under-13' ? 'followers' : 'public';
+      const targetCategory: LiteraryCategory = pubCategory || ownActiveDoc.literaryCategory || 'Escrito';
+      const targetCommentPolicy: CommentPolicy =
+        ownActiveDoc.commentPolicy ?? currentUser.privacySettings.allowCommentsFrom ?? 'everyone';
+      const targetAgeRating: AgeRating = ownActiveDoc.ageRating ?? 'ATP';
+      const targetWarnings: ContentWarningTag[] = ownActiveDoc.contentWarnings ?? [];
+
+      if (isOnline && (await isBackendAvailable())) {
+        await onRetrySync().catch(() => {});
+      }
+
+      const resolvedCoverUrl = ownActiveDoc.coverImageId
+        ? images.find((img) => img.id === ownActiveDoc.coverImageId)?.url ?? null
+        : null;
+
+      const docSnapshot: LiteraryDocument = {
+        ...ownActiveDoc,
+        publishDestination: targetDest,
+        literaryCategory: targetCategory,
+        visibility: targetVisibility,
+        commentPolicy: targetCommentPolicy,
+        ageRating: targetAgeRating,
+        contentWarnings: targetWarnings,
+        archived: false,
+        localUpdatedAt: new Date().toISOString(),
+      };
+
+      const pubRes = await publishDocumentToSharedCloud({
+        authToken,
+        currentUser,
+        doc: docSnapshot,
+        coverImageUrl: resolvedCoverUrl,
+        destination: targetDest,
+        literaryCategory: targetCategory,
+        visibility: targetVisibility,
+        commentPolicy: targetCommentPolicy,
+        ageRating: targetAgeRating,
+        contentWarnings: targetWarnings,
+        archived: false,
+        isOnline,
+      });
+
+      if (!pubRes.ok) {
+        showTempQuickFeedback(pubRes.error || 'No se pudo publicar el escrito.');
+        return;
+      }
+
+      if (pubRes.document) {
+        await onApplyServerDoc({
+          ...pubRes.document,
+          syncStatus: pubRes.source === 'local' ? 'local-saved' : 'synced',
+        });
+      }
+
+      setPubDestination(targetDest);
+      setPubVisibility(targetVisibility);
+      setPubCategory(targetCategory);
+      setPubArchived(false);
+      setShowQuickPublishMenu(false);
+      showTempQuickFeedback('✓ Publicado en Explorar y Muro');
+    } catch (err) {
+      showTempQuickFeedback(err instanceof Error ? err.message : 'Error al publicar.');
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const handleQuickUnpublish = async () => {
+    if (!ownActiveDoc) return;
+    setPublishing(true);
+    try {
+      const resolvedCoverUrl = ownActiveDoc.coverImageId
+        ? images.find((img) => img.id === ownActiveDoc.coverImageId)?.url ?? null
+        : null;
+
+      const pubRes = await publishDocumentToSharedCloud({
+        authToken,
+        currentUser,
+        doc: {
+          ...ownActiveDoc,
+          publishDestination: 'none',
+          visibility: 'private',
+          archived: false,
+          localUpdatedAt: new Date().toISOString(),
+        },
+        coverImageUrl: resolvedCoverUrl,
+        destination: 'none',
+        literaryCategory: pubCategory,
+        visibility: 'private',
+        commentPolicy: pubCommentPolicy,
+        ageRating: pubAgeRating,
+        contentWarnings: pubWarnings,
+        archived: false,
+        isOnline,
+      });
+
+      if (pubRes.ok && pubRes.document) {
+        await onApplyServerDoc({
+          ...pubRes.document,
+          syncStatus: pubRes.source === 'local' ? 'local-saved' : 'synced',
+        });
+        setPubDestination('none');
+        setPubVisibility('private');
+        setPubArchived(false);
+        setShowQuickPublishMenu(false);
+        setConfirmDeleteInMenu(false);
+        setPublishFeedback('Obra despublicada. Ahora es un borrador privado en tu bóveda.');
+        showTempQuickFeedback('✓ Pasado a privado');
+      }
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const handleCopyPublishedLink = async () => {
+    if (!resolvedPublishedPostId) return;
+    const url = getPostShareUrl(resolvedPublishedPostId);
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = url;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      }
+      setShowQuickPublishMenu(false);
+      showTempQuickFeedback('✓ Enlace copiado');
+    } catch {
+      setShowQuickPublishMenu(false);
+      showTempQuickFeedback(url);
+    }
+  };
+
   const handlePublishSettingsSave = async () => {
     if (!ownActiveDoc) return;
     setPublishing(true);
     setPublishFeedback(null);
     try {
-      // 1. Update local draft metadata cleanly & enqueue sync before publishing
-      onUpdateDoc(ownActiveDoc.id, {
-        publishDestination: pubDestination,
-        visibility: pubVisibility,
-        commentPolicy: pubCommentPolicy,
-        ageRating: pubAgeRating,
-        contentWarnings: pubWarnings,
-        archived: pubArchived,
-      });
-
-      // 2. Flush any pending draft/cover changes to the server so /api/community/publish finds the latest version
-      if (isOnline) {
+      // 1. Flush pending draft changes only if Express backend is available
+      if (isOnline && (await isBackendAvailable())) {
+        onUpdateDoc(ownActiveDoc.id, {
+          publishDestination: pubDestination,
+          literaryCategory: pubCategory,
+          visibility: pubVisibility,
+          commentPolicy: pubCommentPolicy,
+          ageRating: pubAgeRating,
+          contentWarnings: pubWarnings,
+          archived: pubArchived,
+        });
         await onRetrySync().catch(() => {});
       }
 
@@ -262,6 +459,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       const docSnapshot: LiteraryDocument = {
         ...ownActiveDoc,
         publishDestination: pubDestination,
+        literaryCategory: pubCategory,
         visibility: pubVisibility,
         commentPolicy: pubCommentPolicy,
         ageRating: pubAgeRating,
@@ -270,13 +468,14 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         localUpdatedAt: new Date().toISOString(),
       };
 
-      // 3. Publish or unpublish across unified shared persistence (Express API -> Cloud DB -> Local cache)
+      // 2. Publish or unpublish across unified shared persistence (Express API -> Cloud DB -> Browser IndexedDB/localStorage)
       const pubRes = await publishDocumentToSharedCloud({
         authToken,
         currentUser,
         doc: docSnapshot,
         coverImageUrl: resolvedCoverUrl,
         destination: pubDestination,
+        literaryCategory: pubCategory,
         visibility: pubVisibility,
         commentPolicy: pubCommentPolicy,
         ageRating: pubAgeRating,
@@ -291,18 +490,10 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       }
 
       if (pubRes.document) {
-        if (pubRes.source === 'server' || pubRes.source === 'cloud') {
-          await onApplyServerDoc(pubRes.document);
-        } else {
-          onUpdateDoc(ownActiveDoc.id, {
-            publishDestination: pubRes.document.publishDestination,
-            visibility: pubRes.document.visibility,
-            commentPolicy: pubRes.document.commentPolicy,
-            ageRating: pubRes.document.ageRating,
-            contentWarnings: pubRes.document.contentWarnings,
-            archived: pubRes.document.archived,
-          });
-        }
+        await onApplyServerDoc({
+          ...pubRes.document,
+          syncStatus: pubRes.source === 'local' ? 'local-saved' : 'synced',
+        });
       }
 
       const isShared =
@@ -312,13 +503,13 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
       if (!isShared) {
         setPublishFeedback('Configuración de visibilidad y privacidad guardada en tu bóveda.');
-      } else if (pubRes.source === 'local') {
+      } else if (pubRes.source === 'cloud' || pubRes.source === 'server') {
         setPublishFeedback(
-          `Publicado en ${pubDestination === 'muro' ? 'Muro' : 'Rincón'} (${pubAgeRating}) en modo local. Configura el servidor o base de datos en la nube para sincronizar con otras cuentas.`
+          `Publicado como ${pubCategory} en ${pubDestination === 'muro' ? 'Muro' : 'Rincón'} y «Explorar / Lecturas Públicas» (${pubAgeRating}). Sincronizado en la nube para todos los lectores.`
         );
       } else {
         setPublishFeedback(
-          `Publicado en ${pubDestination === 'muro' ? 'Muro' : 'Rincón'} (${pubAgeRating}). Sincronizado en la comunidad.`
+          `Publicado como ${pubCategory} en ${pubDestination === 'muro' ? 'Muro' : 'Rincón'} y en «Explorar / Lecturas Públicas». Guardado temporalmente hasta recuperar conexión.`
         );
       }
     } catch (err) {
@@ -361,26 +552,46 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       };
       await onApplyServerDoc(locallyUpdatedDoc);
 
-      // 2. Safe server sync (no uncaught JSON syntax errors on Vercel)
+      // 2. Sync collaborators to Supabase / Express backend
       if (isOnline) {
         try {
           await onRetrySync().catch(() => {});
-          const result = await safeFetchJson<{document?: LiteraryDocument}>(
-            `/api/documents/${ownActiveDoc.id}/collaborators`,
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${authToken}`,
-              },
-              body: JSON.stringify({targetEmail: email, role, action}),
+          if (
+            !locallyUpdatedDoc.archived &&
+            locallyUpdatedDoc.publishDestination &&
+            locallyUpdatedDoc.publishDestination !== 'none' &&
+            (locallyUpdatedDoc.visibility === 'public' ||
+              locallyUpdatedDoc.visibility === 'followers')
+          ) {
+            const coverUrl = locallyUpdatedDoc.coverImageId
+              ? images.find((img) => img.id === locallyUpdatedDoc.coverImageId)?.url ?? null
+              : null;
+            await updatePublishedPostInSharedCloud({
+              authToken,
+              currentUser,
+              doc: locallyUpdatedDoc,
+              coverImageUrl: coverUrl,
+              isOnline,
+            });
+          }
+          if (await isBackendAvailable()) {
+            const result = await safeFetchJson<{document?: LiteraryDocument}>(
+              `/api/documents/${ownActiveDoc.id}/collaborators`,
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${authToken}`,
+                },
+                body: JSON.stringify({targetEmail: email, role, action}),
+              }
+            );
+            if (result.ok && result.data?.document) {
+              await onApplyServerDoc(result.data.document);
             }
-          );
-          if (result.ok && result.data?.document) {
-            await onApplyServerDoc(result.data.document);
           }
         } catch {
-          // Retain local collaborator state
+          // Retain saved collaborator state
         }
       }
 
@@ -738,6 +949,117 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 {!activeSharedDoc && (
                   <>
+                    {/* Quick 1-click Publish / ✓ Published control */}
+                    <div className="relative">
+                      {!isActivelyPublished ? (
+                        <button
+                          type="button"
+                          disabled={publishing}
+                          onClick={() => void handleQuickPublish()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#1E40AF] rounded-lg hover:opacity-90 disabled:opacity-50 transition whitespace-nowrap"
+                          title="Publicar escrito directamente en Lecturas Públicas y Muro"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>{publishing ? 'Publicando...' : 'Publicar'}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={publishing}
+                          onClick={() => {
+                            setShowQuickPublishMenu((v) => !v);
+                            setConfirmDeleteInMenu(false);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-emerald-400 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 rounded-lg hover:bg-emerald-100/80 dark:hover:bg-emerald-900/40 transition whitespace-nowrap"
+                          title="Obra publicada · Opciones para compartir enlace, despublicar o eliminar"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>✓ Publicado</span>
+                          <ChevronDown className="w-3 h-3" />
+                        </button>
+                      )}
+
+                      {isActivelyPublished && showQuickPublishMenu && (
+                        <div className="absolute right-0 mt-1.5 w-60 rounded-xl border border-[#D6C8AF] dark:border-zinc-700 bg-[#FAF4E8] dark:bg-zinc-900 shadow-lg py-1.5 z-30 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyPublishedLink()}
+                            className="w-full text-left px-3.5 py-2 flex items-center gap-2 text-[#18181B] dark:text-zinc-100 hover:bg-[#E8DCC6] dark:hover:bg-zinc-800"
+                          >
+                            <Share2 className="w-3.5 h-3.5 text-[#1E40AF] dark:text-blue-400" />
+                            <span>Compartir enlace del escrito</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowQuickPublishMenu(false);
+                              setShowPublishPanel(true);
+                            }}
+                            className="w-full text-left px-3.5 py-2 flex items-center gap-2 text-[#18181B] dark:text-zinc-100 hover:bg-[#E8DCC6] dark:hover:bg-zinc-800"
+                          >
+                            <Globe className="w-3.5 h-3.5" />
+                            <span>Categoría y privacidad</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={publishing}
+                            onClick={() => void handleQuickUnpublish()}
+                            className="w-full text-left px-3.5 py-2 flex items-center gap-2 text-amber-800 dark:text-amber-300 hover:bg-[#E8DCC6] dark:hover:bg-zinc-800"
+                          >
+                            <EyeOff className="w-3.5 h-3.5" />
+                            <span>Despublicar (pasar a privado)</span>
+                          </button>
+
+                          <div className="my-1 border-t border-[#D6C8AF] dark:border-zinc-800" />
+
+                          {!confirmDeleteInMenu ? (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteInMenu(true)}
+                              className="w-full text-left px-3.5 py-2 flex items-center gap-2 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Eliminar escrito</span>
+                            </button>
+                          ) : (
+                            <div className="px-3.5 py-2 space-y-2 bg-rose-50/70 dark:bg-rose-950/30">
+                              <p className="text-[11px] text-rose-800 dark:text-rose-200">
+                                ¿Eliminar definitivamente este escrito?
+                              </p>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setShowQuickPublishMenu(false);
+                                    setConfirmDeleteInMenu(false);
+                                    void onDeleteDoc(activeDoc.id);
+                                  }}
+                                  className="px-2.5 py-1 text-[11px] font-medium bg-rose-700 text-white rounded"
+                                >
+                                  Sí, eliminar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteInMenu(false)}
+                                  className="px-2.5 py-1 text-[11px] border border-[#C9B99C] dark:border-zinc-700 rounded"
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {quickShareFeedback && (
+                      <span className="text-[11px] font-medium text-emerald-800 dark:text-emerald-300 px-2 py-1 rounded bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 max-w-[200px] truncate">
+                        {quickShareFeedback}
+                      </span>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => setShowPublishPanel((v) => !v)}
@@ -758,7 +1080,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                     <button
                       type="button"
                       onClick={onOpenAIStudio}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#1E40AF] rounded-lg hover:opacity-90 whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#18181B] dark:bg-zinc-100 dark:text-zinc-900 rounded-lg hover:opacity-90 whitespace-nowrap"
                     >
                       <ImagePlus className="w-3.5 h-3.5" />
                       <span>Generar imagen con IA</span>
@@ -848,7 +1170,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
                   {!isOnline && (
                     <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200">
-                      Estás sin conexión. Conéctate a internet para publicar en la comunidad o gestionar colaboradores en línea.
+                      Estás sin conexión: tus escritos y publicaciones se guardan directamente en el almacenamiento compartido de tu navegador y se sincronizarán al reconectar.
                     </div>
                   )}
 
@@ -859,7 +1181,24 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+                    <div>
+                      <label className="block font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                        Categoría literaria
+                      </label>
+                      <select
+                        value={pubCategory}
+                        onChange={(e) => setPubCategory(e.target.value as LiteraryCategory)}
+                        className="w-full rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#FAF4E8] dark:bg-zinc-900 px-2.5 py-1.5 text-[#18181B] dark:text-zinc-100"
+                      >
+                        {LITERARY_CATEGORY_OPTIONS.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
                     <div>
                       <label className="block font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                         Destino
@@ -910,7 +1249,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
                     <div>
                       <label className="block font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                        Clasificación por edad (orientativa)
+                        Clasificación por edad
                       </label>
                       <select
                         value={pubAgeRating}
@@ -960,15 +1299,28 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                       <span>Archivar obra (ocultar de los feeds públicos sin eliminar el manuscrito)</span>
                     </label>
 
-                    <button
-                      type="button"
-                      disabled={publishing}
-                      onClick={() => void handlePublishSettingsSave()}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#1E40AF] rounded-lg hover:opacity-90 disabled:opacity-50"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>{publishing ? 'Guardando...' : 'Aplicar configuración de publicación'}</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isActivelyPublished && (
+                        <button
+                          type="button"
+                          disabled={publishing}
+                          onClick={() => void handleQuickUnpublish()}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#C9B99C] dark:border-zinc-700 bg-[#FAF4E8] dark:bg-zinc-900 text-[#18181B] dark:text-zinc-100 rounded-lg hover:bg-[#E8DCC6] dark:hover:bg-zinc-800 disabled:opacity-50"
+                        >
+                          <EyeOff className="w-3.5 h-3.5" />
+                          <span>Despublicar</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={publishing}
+                        onClick={() => void handlePublishSettingsSave()}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#1E40AF] rounded-lg hover:opacity-90 disabled:opacity-50"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>{publishing ? 'Guardando...' : 'Aplicar configuración de publicación'}</span>
+                      </button>
+                    </div>
                   </div>
 
                   {publishFeedback && (

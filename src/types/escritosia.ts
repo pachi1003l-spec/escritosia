@@ -74,6 +74,17 @@ export type DocumentVisibility = 'private' | 'collaborators' | 'followers' | 'pu
 
 export type PublishDestination = 'none' | 'muro' | 'rincon';
 
+export type LiteraryCategory =
+  | 'Escrito'
+  | 'Poema'
+  | 'Reflexión'
+  | 'Cuento'
+  | 'Ensayo'
+  | 'Novela'
+  | 'Carta';
+
+export type LiteraryReactionKind = 'inspirador' | 'conmovedor' | 'aplausos';
+
 export type CommentPolicy = 'everyone' | 'followers' | 'none';
 
 export interface CollaboratorEntry {
@@ -146,6 +157,7 @@ export interface LiteraryDocument {
   ownerAuthorName?: string;
   visibility?: DocumentVisibility;
   publishDestination?: PublishDestination;
+  literaryCategory?: LiteraryCategory;
   commentPolicy?: CommentPolicy;
   ageRating?: AgeRating;
   contentWarnings?: ContentWarningTag[];
@@ -353,6 +365,7 @@ export interface CommunityPost {
   content: string;
   coverImageUrl: string | null;
   destination: 'muro' | 'rincon';
+  literaryCategory?: LiteraryCategory;
   visibility: 'public' | 'followers';
   commentPolicy: CommentPolicy;
   ageRating: AgeRating;
@@ -360,6 +373,8 @@ export interface CommunityPost {
   contentCategory: ContentCategory;
   likesCount: number;
   likedByMe: boolean;
+  reactions?: Partial<Record<LiteraryReactionKind, number>>;
+  myReactions?: LiteraryReactionKind[];
   savedByMe: boolean;
   savesCount: number;
   viewsCount: number;

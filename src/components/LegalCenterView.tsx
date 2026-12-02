@@ -1,6 +1,8 @@
 import {BookOpen, CheckCircle2, FileText, HelpCircle, Scale, Search, ShieldCheck, X} from 'lucide-react';
 import React, {useEffect, useState} from 'react';
 import type {LegalDocumentId, LegalDocumentRecord, PolicyConsentRecord} from '../types/escritosia';
+import {createInitialLegalDocuments} from '../data/legalDefaults';
+import {safeFetchJson} from '../utils/apiClient';
 
 const HELP_ARTICLES = [
   {
@@ -59,22 +61,18 @@ export const LegalCenterView: React.FC<LegalCenterViewProps> = ({
   onCloseModal,
 }) => {
   const [section, setSection] = useState<'legal' | 'help'>(initialSection);
-  const [documents, setDocuments] = useState<LegalDocumentRecord[]>([]);
+  const [documents, setDocuments] = useState<LegalDocumentRecord[]>(() => createInitialLegalDocuments());
   const [selectedDocId, setSelectedDocId] = useState<LegalDocumentId>(initialDocId);
   const [helpQuery, setHelpQuery] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [accepting, setAccepting] = useState(false);
 
   useEffect(() => {
     let active = true;
-    fetch('/api/legal/documents')
-      .then((r) => {
-        const ct = r.headers.get('content-type') || '';
-        return r.ok && ct.includes('application/json') ? r.json() : null;
-      })
-      .then((data: {documents?: LegalDocumentRecord[]} | null) => {
-        if (active && data?.documents) {
-          setDocuments(data.documents);
+    void safeFetchJson<{documents?: LegalDocumentRecord[]}>('/api/legal/documents')
+      .then((res) => {
+        if (active && res.ok && res.data?.documents && res.data.documents.length > 0) {
+          setDocuments(res.data.documents);
         }
       })
       .finally(() => {

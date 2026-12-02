@@ -8,6 +8,8 @@ import type {
   SyncPushResponse,
 } from '../types/escritosia';
 import {localDb} from './localDb';
+import {isBackendAvailable, markBackendUnavailable} from '../utils/apiClient';
+import {getSupabaseClient, isSupabaseConfigured} from './supabaseClient';
 
 export async function fetchInitialState(params: {
   isEffectivelyOnline: boolean;
@@ -33,6 +35,80 @@ export async function fetchInitialState(params: {
       folders: localFolders,
       images: localImages,
       fromOfflineVault: true,
+    };
+  }
+
+  if (!(await isBackendAvailable())) {
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      try {
+        const {data: authData} = await supabase.auth.getUser();
+        const uid = authData?.user?.id;
+        if (uid) {
+          const {data: rows, error} = await supabase
+            .from('escritos')
+            .select('id, payload, updated_at')
+            .eq('owner_user_id', uid)
+            .order('updated_at', {ascending: false});
+
+          if (!error && Array.isArray(rows)) {
+            const pendingDocIds = new Set(
+              queue.filter((m) => m.entityType === 'document').map((m) => m.entityId)
+            );
+            const localDocMap = new Map(localDocs.map((d) => [d.id, d]));
+            const remoteDocs = rows
+              .map((r) => (r as {payload?: LiteraryDocument}).payload)
+              .filter((d): d is LiteraryDocument => Boolean(d));
+
+            const mergedDocs: LiteraryDocument[] = remoteDocs.map((remoteDoc) => {
+              const localVersion = localDocMap.get(remoteDoc.id);
+              if (localVersion && pendingDocIds.has(remoteDoc.id)) {
+                return localVersion;
+              }
+              return {
+                ...remoteDoc,
+                downloadedOffline: localVersion?.downloadedOffline ?? true,
+                cloudOnly: false,
+                syncStatus: 'synced' as const,
+                syncError: null,
+              };
+            });
+
+            const remoteIdSet = new Set(remoteDocs.map((d) => d.id));
+            for (const ld of localDocs) {
+              if (!remoteIdSet.has(ld.id)) {
+                mergedDocs.unshift(ld);
+              }
+            }
+
+            const nowIso = new Date().toISOString();
+            const nextAccount: AccountProfile = {
+              ...(localAccount ?? params.fallbackAccount),
+              lastSyncAt: nowIso,
+            };
+            await localDb.setAccount(nextAccount);
+            await localDb.replaceDocuments(mergedDocs);
+
+            return {
+              account: nextAccount,
+              documents: mergedDocs,
+              folders: localFolders,
+              images: localImages,
+              fromOfflineVault: false,
+            };
+          }
+        }
+      } catch {
+        // Fallback to local vault
+      }
+    }
+
+    return {
+      account: localAccount ?? params.fallbackAccount,
+      documents: localDocs,
+      folders: localFolders,
+      images: localImages,
+      fromOfflineVault: false,
     };
   }
 
@@ -217,6 +293,216 @@ export async function runSynchronization(params: {
     deletedImageIds,
   };
 
+  const applyLocalOnlySync = async () => {
+    const hasExternalCloud =
+      isSupabaseConfigured() ||
+      Boolean(
+        ((import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined) ?? '').trim() &&
+          ((import.meta.env.VITE_FIREBASE_API_KEY as string | undefined) ?? '').trim()
+      );
+
+    const nowIso = new Date().toISOString();
+    const supabase = getSupabaseClient();
+    let supabaseUserId: string | null = null;
+
+    if (supabase) {
+      try {
+        const {data: authData} = await supabase.auth.getUser();
+        supabaseUserId = authData?.user?.id ?? null;
+      } catch {
+        supabaseUserId = null;
+      }
+    }
+
+    if (supabase && supabaseUserId) {
+      try {
+        const docsToSyncMap = new Map<string, LiteraryDocument>();
+        for (const item of docUpserts) {
+          docsToSyncMap.set(item.doc.id, item.doc);
+        }
+        for (const d of localDocs) {
+          if (!d.cloudOnly && (d.syncStatus === 'pending-sync' || d.syncStatus === 'local-saved')) {
+            docsToSyncMap.set(d.id, d);
+          }
+        }
+
+        const docsToSync = Array.from(docsToSyncMap.values());
+        if (docsToSync.length > 0) {
+          const rows = docsToSync.map((doc) => ({
+            id: doc.id,
+            owner_user_id: supabaseUserId!,
+            folder_id: doc.folderId ?? null,
+            title: doc.title || 'Sin título',
+            content: doc.content || '',
+            literary_category: doc.literaryCategory || 'Escrito',
+            visibility: doc.visibility || 'private',
+            publish_destination: doc.publishDestination || 'none',
+            age_rating: doc.ageRating || 'ATP',
+            collaborators: doc.collaborators ?? [],
+            archived: Boolean(doc.archived),
+            payload: {
+              ...doc,
+              ownerUserId: supabaseUserId!,
+              syncStatus: 'synced',
+              syncError: null,
+            },
+            updated_at: doc.localUpdatedAt || nowIso,
+          }));
+          const {error: upsertErr} = await supabase
+            .from('escritos')
+            .upsert(rows, {onConflict: 'id'});
+          if (upsertErr) {
+            throw new Error(upsertErr.message);
+          }
+
+          // Mirror live title/content/co-authors edits on actively published works
+          for (const doc of docsToSync) {
+            const isActivelyPublished =
+              !doc.archived &&
+              doc.publishDestination &&
+              doc.publishDestination !== 'none' &&
+              (doc.visibility === 'public' || doc.visibility === 'followers');
+            if (isActivelyPublished) {
+              const postId = doc.publishedPostId || `post-shared-${doc.id}`;
+              await supabase
+                .from('escritosia_public_posts')
+                .update({
+                  title: doc.title.trim() || 'Escrito sin título',
+                  excerpt: doc.content.trim().slice(0, 280) || 'Sin contenido aún.',
+                  content: doc.content,
+                  literary_category: doc.literaryCategory || 'Escrito',
+                  age_rating: doc.ageRating || 'ATP',
+                  collaborators: (doc.collaborators ?? []).map((c) => ({
+                    userId: c.userId,
+                    authorName: c.authorName,
+                    role: c.role,
+                  })),
+                  updated_at: nowIso,
+                })
+                .eq('id', postId)
+                .eq('author_user_id', supabaseUserId!);
+            }
+          }
+        }
+
+        if (deletedDocIds.length > 0) {
+          await supabase
+            .from('escritos')
+            .delete()
+            .eq('owner_user_id', supabaseUserId)
+            .in('id', deletedDocIds);
+        }
+
+        const syncedDocs: LiteraryDocument[] = localDocs.map((d) => ({
+          ...d,
+          ownerUserId: supabaseUserId!,
+          syncStatus: 'synced' as const,
+          syncError: null,
+        }));
+        const syncedFolders: Folder[] = localFolders.map((f) => ({
+          ...f,
+          syncStatus: 'synced' as const,
+        }));
+        const syncedImages: LibraryImage[] = localImages.map((img) => ({
+          ...img,
+          syncStatus: 'synced' as const,
+        }));
+
+        await localDb.replaceDocuments(syncedDocs);
+        await localDb.replaceFolders(syncedFolders);
+        await localDb.replaceImages(syncedImages);
+        await localDb.clearSyncQueueIds(queue.map((m) => m.mutationId));
+
+        const currentAcc = await localDb.getAccount();
+        const updatedAcc: AccountProfile = {
+          authorName: currentAcc?.authorName ?? 'Autor Literario',
+          email: currentAcc?.email ?? '',
+          planLabel: currentAcc?.planLabel ?? 'Cuenta en la nube ESCRITOSIA',
+          lastSyncAt: nowIso,
+        };
+        await localDb.setAccount(updatedAcc);
+
+        return {
+          ok: true,
+          syncedAt: nowIso,
+          conflictCount: 0,
+          documents: syncedDocs,
+          folders: syncedFolders,
+          images: syncedImages,
+          account: updatedAcc,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Error al sincronizar con Supabase.';
+        return {
+          ok: false,
+          conflictCount: 0,
+          error: msg,
+          documents: localDocs,
+          folders: localFolders,
+          images: localImages,
+          account: await localDb.getAccount(),
+        };
+      }
+    }
+
+    const savedLocalDocs = localDocs.map((d) => {
+      if (
+        hasExternalCloud &&
+        !d.archived &&
+        d.publishedPostId &&
+        d.publishDestination &&
+        d.publishDestination !== 'none' &&
+        (d.visibility === 'public' || d.visibility === 'followers')
+      ) {
+        return {...d, syncStatus: 'synced' as const, syncError: null};
+      }
+      return d.syncStatus === 'pending-sync' || d.syncStatus === 'syncing'
+        ? {...d, syncStatus: 'local-saved' as const, syncError: null}
+        : d;
+    });
+    const savedLocalFolders = localFolders.map((f) => {
+      if (hasExternalCloud && f.visibility === 'public') {
+        return {...f, syncStatus: 'synced' as const};
+      }
+      return f.syncStatus === 'pending-sync' || f.syncStatus === 'syncing'
+        ? {...f, syncStatus: 'local-saved' as const}
+        : f;
+    });
+    const savedLocalImages = localImages.map((img) => {
+      if (hasExternalCloud && img.visibility === 'public') {
+        return {...img, syncStatus: 'synced' as const};
+      }
+      return img.syncStatus === 'pending-sync' || img.syncStatus === 'syncing'
+        ? {...img, syncStatus: 'local-saved' as const}
+        : img;
+    });
+    await localDb.replaceDocuments(savedLocalDocs);
+    await localDb.replaceFolders(savedLocalFolders);
+    await localDb.replaceImages(savedLocalImages);
+    await localDb.clearSyncQueueIds(queue.map((m) => m.mutationId));
+    const currentAcc = await localDb.getAccount();
+    const updatedAcc: AccountProfile = {
+      authorName: currentAcc?.authorName ?? 'Autor Literario',
+      email: currentAcc?.email ?? '',
+      planLabel: currentAcc?.planLabel ?? 'Cuenta privada ESCRITOSIA',
+      lastSyncAt: nowIso,
+    };
+    await localDb.setAccount(updatedAcc);
+    return {
+      ok: true,
+      syncedAt: nowIso,
+      conflictCount: 0,
+      documents: savedLocalDocs,
+      folders: savedLocalFolders,
+      images: savedLocalImages,
+      account: updatedAcc,
+    };
+  };
+
+  if (!(await isBackendAvailable())) {
+    return applyLocalOnlySync();
+  }
+
   try {
     const res = await fetch('/api/sync/push', {
       method: 'POST',
@@ -233,70 +519,9 @@ export async function runSynchronization(params: {
     // If static deployment (e.g. Vercel without Express backend) returns 404 or HTML fallback,
     // preserve 'synced' on items already persisted in external cloud DB and mark vault-only items as 'local-saved'.
     if (!isJson || res.status === 404) {
-      const hasExternalCloud = Boolean(
-        ((import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? '').trim() &&
-          ((import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) ?? '').trim()
-      ) ||
-        Boolean(
-          ((import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined) ?? '').trim() &&
-            ((import.meta.env.VITE_FIREBASE_API_KEY as string | undefined) ?? '').trim()
-        );
-
-      const savedLocalDocs = localDocs.map((d) => {
-        if (
-          hasExternalCloud &&
-          !d.archived &&
-          d.publishedPostId &&
-          d.publishDestination &&
-          d.publishDestination !== 'none' &&
-          (d.visibility === 'public' || d.visibility === 'followers')
-        ) {
-          return {...d, syncStatus: 'synced' as const, syncError: null};
-        }
-        return d.syncStatus === 'pending-sync' || d.syncStatus === 'syncing'
-          ? {...d, syncStatus: 'local-saved' as const, syncError: null}
-          : d;
-      });
-      const savedLocalFolders = localFolders.map((f) => {
-        if (hasExternalCloud && f.visibility === 'public') {
-          return {...f, syncStatus: 'synced' as const};
-        }
-        return f.syncStatus === 'pending-sync' || f.syncStatus === 'syncing'
-          ? {...f, syncStatus: 'local-saved' as const}
-          : f;
-      });
-      const savedLocalImages = localImages.map((img) => {
-        if (hasExternalCloud && img.visibility === 'public') {
-          return {...img, syncStatus: 'synced' as const};
-        }
-        return img.syncStatus === 'pending-sync' || img.syncStatus === 'syncing'
-          ? {...img, syncStatus: 'local-saved' as const}
-          : img;
-      });
-      await localDb.replaceDocuments(savedLocalDocs);
-      await localDb.replaceFolders(savedLocalFolders);
-      await localDb.replaceImages(savedLocalImages);
-      await localDb.clearSyncQueueIds(queue.map((m) => m.mutationId));
-      const nowIso = new Date().toISOString();
-      const currentAcc = await localDb.getAccount();
-      const updatedAcc: AccountProfile = {
-        authorName: currentAcc?.authorName ?? 'Autor Literario',
-        email: currentAcc?.email ?? '',
-        planLabel: currentAcc?.planLabel ?? 'Cuenta privada ESCRITOSIA',
-        lastSyncAt: nowIso,
-      };
-      await localDb.setAccount(updatedAcc);
-      return {
-        ok: true,
-        syncedAt: nowIso,
-        conflictCount: 0,
-        documents: savedLocalDocs,
-        folders: savedLocalFolders,
-        images: savedLocalImages,
-        account: updatedAcc,
-      };
+      markBackendUnavailable();
+      return applyLocalOnlySync();
     }
-
     if (!res.ok) {
       const errJson = (await res.json().catch(() => ({}))) as {error?: string};
       throw new Error(errJson.error ?? `Error HTTP ${res.status}`);

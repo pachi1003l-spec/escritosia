@@ -1168,7 +1168,7 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
                     <button
                       type="button"
                       onClick={async () => {
-                        await fetch(`/api/moderation/privacy-requests/${reqItem.id}`, {
+                        await safeFetchJson(`/api/moderation/privacy-requests/${reqItem.id}`, {
                           method: 'POST',
                           headers: {
                             'Content-Type': 'application/json',
@@ -1272,7 +1272,7 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({
                 <button
                   type="button"
                   onClick={async () => {
-                    await fetch(`/api/admin/legal/${editingLegal.id}`, {
+                    await safeFetchJson(`/api/admin/legal/${editingLegal.id}`, {
                       method: 'PUT',
                       headers: {
                         'Content-Type': 'application/json',
