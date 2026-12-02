@@ -1,4 +1,4 @@
-import {Scale, ShieldAlert, WifiOff} from 'lucide-react';
+import {Check, ChevronDown, Scale, ShieldAlert, WifiOff} from 'lucide-react';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AccountSafetyHubView, type SafetySubTab} from './components/AccountSafetyHubView';
 import {AIImageStudioModal} from './components/AIImageStudioModal';
@@ -157,6 +157,28 @@ export default function App() {
 
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wasOnlineRef = useRef<boolean>(effectivelyOnline);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const mobileNavRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (mobileNavRef.current && !mobileNavRef.current.contains(e.target as Node)) {
+        setMobileNavOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileNavOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [mobileNavOpen]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -1194,36 +1216,92 @@ export default function App() {
   const activeDoc = documents.find((d) => d.id === activeDocId) ?? documents[0] ?? null;
   const unreadCount = authSession.user.unreadNotificationsCount ?? 0;
   const pendingPoliciesCount = authSession.user.pendingPolicyUpdates?.length ?? 0;
+  const navItems = [
+    {id: 'editor', label: 'Escritos'},
+    {id: 'explore', label: 'Explorar / Lecturas Públicas'},
+    {id: 'community', label: 'Muro'},
+    {id: 'folders', label: 'Carpetas'},
+    {id: 'library', label: 'Biblioteca'},
+    {
+      id: 'sync',
+      label: unreadCount > 0 ? `Cuenta y Seguridad (${unreadCount})` : 'Cuenta y Seguridad',
+    },
+  ] as const;
+  const activeNavItem = navItems.find((item) => item.id === activeTab) ?? navItems[0];
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F2E9D8] dark:bg-[#111214] text-[#18181B] dark:text-[#F4F3EE]">
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="h-16 border-b border-[#D6C8AF] dark:border-zinc-800 px-4 sm:px-8 flex items-center justify-between gap-8 bg-[#F2E9D8] dark:bg-[#111214] shrink-0">
+      <header className="h-16 border-b border-[#D6C8AF] dark:border-zinc-800 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-4 lg:gap-8 bg-[#F2E9D8] dark:bg-[#111214] shrink-0 relative z-30">
         {/* Zone 1: Single-element brand wordmark */}
         <button
           type="button"
-          onClick={() => setActiveTab('editor')}
-          className="flex items-center gap-2.5 font-editorial text-2xl font-bold tracking-tight text-[#18181B] dark:text-[#F4F3EE] whitespace-nowrap shrink-0"
+          onClick={() => {
+            setActiveTab('editor');
+            setMobileNavOpen(false);
+          }}
+          className="flex items-center gap-1.5 sm:gap-2.5 font-editorial text-lg sm:text-2xl font-bold tracking-tight text-[#18181B] dark:text-[#F4F3EE] whitespace-nowrap shrink-0"
         >
-          <AppIcon className="w-7 h-7 rounded-md shadow-sm" />
+          <AppIcon className="w-6 h-6 sm:w-7 sm:h-7 rounded-md shadow-sm" />
           <span>ESCRITOSIA</span>
         </button>
 
-        {/* Zone 2: Single-line text navigation links */}
-        <nav className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium text-zinc-600 dark:text-zinc-400 overflow-x-auto">
-          {(
-            [
-              {id: 'editor', label: 'Escritos'},
-              {id: 'explore', label: 'Explorar / Lecturas Públicas'},
-              {id: 'community', label: 'Muro'},
-              {id: 'folders', label: 'Carpetas'},
-              {id: 'library', label: 'Biblioteca'},
-              {
-                id: 'sync',
-                label: unreadCount > 0 ? `Cuenta y Seguridad (${unreadCount})` : 'Cuenta y Seguridad',
-              },
-            ] as const
-          ).map((nav) => (
+        {/* Zone 2 (Mobile / Tablet): Compact section dropdown selector */}
+        <div ref={mobileNavRef} className="lg:hidden relative flex-1 min-w-0 flex justify-center">
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen((prev) => !prev)}
+            aria-expanded={mobileNavOpen}
+            aria-haspopup="menu"
+            aria-label="Seleccionar sección"
+            className="inline-flex items-center justify-between gap-1.5 w-full max-w-[190px] px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#C9B99C] dark:border-zinc-700 bg-[#FAF4E8] dark:bg-zinc-900 text-[#18181B] dark:text-[#F4F3EE] hover:bg-[#E8DCC6] dark:hover:bg-zinc-800 transition"
+          >
+            <span className="truncate">{activeNavItem.label}</span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 shrink-0 text-zinc-500 dark:text-zinc-400 transition-transform ${
+                mobileNavOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {mobileNavOpen && (
+            <div
+              role="menu"
+              aria-label="Secciones principales"
+              className="fixed left-3 right-3 top-[4.25rem] sm:absolute sm:left-1/2 sm:-translate-x-1/2 sm:right-auto sm:top-full sm:mt-2 sm:w-64 z-50 rounded-xl border border-[#D6C8AF] dark:border-zinc-800 bg-[#FAF4E8] dark:bg-zinc-900 shadow-lg py-1.5"
+            >
+              {navItems.map((nav) => {
+                const isActive = activeTab === nav.id;
+                return (
+                  <button
+                    key={nav.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      if (nav.id === 'sync' && activeTab !== 'sync') {
+                        setSafetySubTab('sync');
+                      }
+                      setActiveTab(nav.id);
+                      setMobileNavOpen(false);
+                    }}
+                    className={`w-full text-left px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 transition ${
+                      isActive
+                        ? 'bg-[#E8DCC6]/80 dark:bg-zinc-800 text-[#1E40AF] dark:text-blue-400 font-semibold'
+                        : 'text-[#18181B] dark:text-zinc-200 hover:bg-[#E8DCC6]/50 dark:hover:bg-zinc-800/60'
+                    }`}
+                  >
+                    <span>{nav.label}</span>
+                    {isActive && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Zone 2 (Desktop): Single-line text navigation links */}
+        <nav className="hidden lg:flex items-center gap-4 xl:gap-6 text-xs xl:text-sm font-medium text-zinc-600 dark:text-zinc-400 overflow-x-auto">
+          {navItems.map((nav) => (
             <button
               key={nav.id}
               type="button"
@@ -1248,8 +1326,11 @@ export default function App() {
         <div className="shrink-0">
           <button
             type="button"
-            onClick={() => void handleCreateDoc(null)}
-            className="px-4 py-2 text-xs font-medium text-white bg-[#18181B] dark:bg-[#F4F3EE] dark:text-[#18181B] rounded-lg hover:opacity-90 transition whitespace-nowrap shrink-0"
+            onClick={() => {
+              setMobileNavOpen(false);
+              void handleCreateDoc(null);
+            }}
+            className="px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs font-medium text-white bg-[#18181B] dark:bg-[#F4F3EE] dark:text-[#18181B] rounded-lg hover:opacity-90 transition whitespace-nowrap shrink-0"
           >
             Nuevo escrito
           </button>
